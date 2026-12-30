@@ -160,8 +160,16 @@ struct OrbHostView: View {
 
   private var liveVal: Double { hub.metricValue(for: config.metric, orb: config) }
   private var isActive: Bool { liveVal > 0.2 }
-  private var heat: Double { SpeedHeatSpring.rawHeat(value: liveVal, redline: settings.currentRedline(for: config.metric)) }
-  private var overdrive: Double { SpeedHeatSpring.rawOverdrive(value: liveVal, redline: settings.currentRedline(for: config.metric)) }
+  private var heat: Double {
+    hub.isPreviewingEffects
+      ? hub.activeHeat
+      : SpeedHeatSpring.rawHeat(value: liveVal, redline: settings.currentRedline(for: config.metric))
+  }
+  private var overdrive: Double {
+    hub.isPreviewingEffects
+      ? hub.activeOverdrive
+      : SpeedHeatSpring.rawOverdrive(value: liveVal, redline: settings.currentRedline(for: config.metric))
+  }
   private var accent: Color {
     HeroSpeedometerBezelView.freshColor(forFrac: heat, dark: isDark, overdrive: overdrive)
   }
@@ -176,6 +184,9 @@ struct OrbHostView: View {
 
   private var animating: Bool {
     !reduceMotion && settings.effectsIntensity != .off
+  }
+  private var effectiveIntensity: Double {
+    hub.effectiveEffectsMultiplier(reduceMotion: reduceMotion)
   }
 
   var body: some View {
@@ -205,9 +216,9 @@ struct OrbHostView: View {
             titleText: hub.currentTitleText,
             animating: animating,
             isActive: isActive,
-            intensity: settings.effectsIntensity.multiplier,
+            intensity: effectiveIntensity,
             themeID: settings.selectedThemeID,
-            level: hub.titleLevel,
+            level: hub.activeTitleLevel,
             overdrive: overdrive
           )
         case .needle:
@@ -218,9 +229,9 @@ struct OrbHostView: View {
             unitText: config.metric.unitLabel,
             animating: animating,
             isActive: isActive,
-            intensity: settings.effectsIntensity.multiplier,
+            intensity: effectiveIntensity,
             themeID: settings.selectedThemeID,
-            level: hub.titleLevel,
+            level: hub.activeTitleLevel,
             overdrive: overdrive
           )
         case .liquid:
@@ -231,9 +242,9 @@ struct OrbHostView: View {
             unitText: config.metric.unitLabel,
             animating: animating,
             isActive: isActive,
-            intensity: settings.effectsIntensity.multiplier,
+            intensity: effectiveIntensity,
             themeID: settings.selectedThemeID,
-            level: hub.titleLevel,
+            level: hub.activeTitleLevel,
             overdrive: overdrive
           )
         case .reactor:
@@ -244,9 +255,9 @@ struct OrbHostView: View {
             unitText: config.metric.unitLabel,
             animating: animating,
             isActive: isActive,
-            intensity: settings.effectsIntensity.multiplier,
+            intensity: effectiveIntensity,
             themeID: settings.selectedThemeID,
-            level: hub.titleLevel,
+            level: hub.activeTitleLevel,
             overdrive: overdrive
           )
         case .minimal:
@@ -257,9 +268,20 @@ struct OrbHostView: View {
             unitText: config.metric.unitLabel,
             animating: animating,
             isActive: isActive,
-            intensity: settings.effectsIntensity.multiplier,
+            intensity: effectiveIntensity,
             themeID: settings.selectedThemeID,
-            level: hub.titleLevel,
+            level: hub.activeTitleLevel,
+            overdrive: overdrive
+          )
+        case .streetball:
+          StreetballDancerView(
+            heat: heat,
+            accent: accent,
+            valueText: valueText,
+            unitText: config.metric.unitLabel,
+            animating: animating,
+            isActive: isActive,
+            intensity: effectiveIntensity,
             overdrive: overdrive
           )
         case .character:
@@ -284,6 +306,19 @@ struct OrbHostView: View {
       }
       .overlay {
         ZStack {
+          if hub.pulseFlash && settings.effectsPulsesEnabled {
+            Circle()
+              .stroke(accent.opacity(0.68), lineWidth: 2.2)
+              .padding(-6)
+              .allowsHitTesting(false)
+          }
+          if hub.recordFlash && settings.effectsPeaksEnabled {
+            Circle()
+              .stroke(Color(red: 1.0, green: 0.82, blue: 0.30).opacity(0.90), lineWidth: 2.8)
+              .padding(-4)
+              .shadow(color: Color(red: 1.0, green: 0.78, blue: 0.25).opacity(0.75), radius: 10)
+              .allowsHitTesting(false)
+          }
           Circle()
             .trim(from: 0.56, to: 0.88)
             .stroke(
@@ -343,6 +378,18 @@ struct OrbHostView: View {
     let vendorColor = installedPack?.manifest.accentColor ?? vendorAccent(vendor)
     let orbScale = max(0.65, min(1.85, config.clampedSize / OrbConfig.defaultSize))
     let sideWidth = max(76, 108 * orbScale)
+    let fx = CharacterEffectsModel.evaluate(
+      liveValue: liveVal,
+      metric: config.metric,
+      redline: settings.currentRedline(for: config.metric),
+      isPreviewing: hub.isPreviewingEffects,
+      previewHeat: hub.activeHeat,
+      previewOverdrive: hub.activeOverdrive
+    )
+    let charAccent = HeroSpeedometerBezelView.freshColor(forFrac: fx.heat, dark: isDark, overdrive: fx.overdrive)
+    let stageW = config.clampedSize * 0.96
+    let stageH = config.clampedSize * 1.06
+
     return HStack(spacing: 8 * orbScale) {
       // Left floating info cards (balanced so they never cover the companion)
       VStack(alignment: .trailing, spacing: 5) {
@@ -358,36 +405,52 @@ struct OrbHostView: View {
       }
       .frame(width: sideWidth, alignment: .trailing)
 
-      // Center rigged AI companion standing on glowing speed ring (falls back cleanly when not yet downloaded).
+      // Center rigged AI companion with Agent Speed §8 96-light ring, comet, orbiting agent lights & particles
       ZStack(alignment: .bottom) {
         if let pack = installedPack {
-          // Subtle glowing speed ring at feet
-          Ellipse()
-            .fill(RadialGradient(colors: [vendorColor.opacity(isActive ? 0.34 : 0.16), .clear], center: .center, startRadius: 4, endRadius: config.clampedSize * 0.42))
-            .frame(width: config.clampedSize * 0.72, height: config.clampedSize * 0.18)
-            .offset(y: -4 * orbScale)
-            .allowsHitTesting(false)
-          Ellipse()
-            .stroke(
-              AngularGradient(
-                colors: [vendorColor.opacity(0.22), accent.opacity(isActive ? 0.92 : 0.45), vendorColor.opacity(0.22)],
-                center: .center
-              ),
-              lineWidth: isActive ? 2.6 : 1.5
-            )
-            .frame(width: config.clampedSize * 0.62, height: config.clampedSize * 0.12)
-            .offset(y: -5 * orbScale)
-            .allowsHitTesting(false)
+          CharacterStageEffectsView(
+            layer: .back,
+            heat: fx.heat,
+            overdrive: fx.overdrive,
+            accent: charAccent,
+            vendorColor: vendorColor,
+            activeAgents: hub.activeAgentCount,
+            isActive: fx.active,
+            animating: animating,
+            intensity: effectiveIntensity,
+            pulseFlash: hub.pulseFlash && settings.effectsPulsesEnabled,
+            recordFlash: hub.recordFlash && settings.effectsPeaksEnabled,
+            dark: isDark
+          )
+          .frame(width: stageW, height: stageH)
+          .allowsHitTesting(false)
 
           CharacterRigView(
             pack: pack,
-            heat: heat,
-            overdrive: overdrive,
-            isActive: isActive,
+            heat: fx.heat,
+            overdrive: fx.overdrive,
+            isActive: fx.active,
             animating: animating,
-            band: activeBand
+            band: fx.band
           )
           .frame(width: config.clampedSize * 0.88, height: config.clampedSize * 1.02)
+          .allowsHitTesting(false)
+
+          CharacterStageEffectsView(
+            layer: .front,
+            heat: fx.heat,
+            overdrive: fx.overdrive,
+            accent: charAccent,
+            vendorColor: vendorColor,
+            activeAgents: hub.activeAgentCount,
+            isActive: fx.active,
+            animating: animating,
+            intensity: effectiveIntensity,
+            pulseFlash: hub.pulseFlash && settings.effectsPulsesEnabled,
+            recordFlash: hub.recordFlash && settings.effectsPeaksEnabled,
+            dark: isDark
+          )
+          .frame(width: stageW, height: stageH)
           .allowsHitTesting(false)
 
           if config.showNameplate {
@@ -1368,6 +1431,19 @@ struct OrbStylePreviewView: View {
             intensity: intensity,
             themeID: themeID,
             level: level,
+            overdrive: overdrive,
+            staticPhase: staticPhase
+          )
+          .frame(width: previewSize, height: previewSize)
+        case .streetball:
+          StreetballDancerView(
+            heat: heat,
+            accent: accent,
+            valueText: sampleValueText,
+            unitText: metric.unitLabel,
+            animating: animating,
+            isActive: true,
+            intensity: intensity,
             overdrive: overdrive,
             staticPhase: staticPhase
           )

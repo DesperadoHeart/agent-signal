@@ -109,7 +109,10 @@ final class RigEvaluator {
   let canvasHeight: Float
   let feetPoint: SIMD2<Float>
   let faceCenterY: Float
+  let faceDiag: Float
   let torsoLength: Float
+  let objectSide: String?
+  let availableParamIDs: Set<String>
 
   init(doc: RigDocument) {
     self.doc = doc
@@ -122,10 +125,16 @@ final class RigEvaluator {
     }
     if let face = doc.landmarks?.face, face.count >= 4 {
       self.faceCenterY = (face[1] + face[3]) * 0.5
+      let fw = max(1, face[2] - face[0])
+      let fh = max(1, face[3] - face[1])
+      self.faceDiag = sqrt(fw * fw + fh * fh)
     } else {
       self.faceCenterY = self.canvasHeight * 0.14
+      self.faceDiag = 160
     }
     self.torsoLength = max(40, doc.landmarks?.torsoLength ?? (self.canvasHeight * 0.22))
+    self.objectSide = doc.landmarks?.objectSide
+    self.availableParamIDs = Set(doc.params.map(\.id))
 
     var boneMap: [String: Int] = [:]
     for (i, b) in doc.bones.enumerated() { boneMap[b.name] = i }
@@ -312,13 +321,375 @@ final class RigEvaluator {
   }
 }
 
-/// Procedural speed-reactive animation parameters (breathing, dancing, blinking, gaze, spin swap).
+/// Agent Speed-aligned character effect activation & ramp (starts lively effects at 20 tok/s).
+enum CharacterEffectsModel {
+  static let activationTPS: Double = 20.0
+
+  static func evaluate(
+    liveValue: Double,
+    metric: OrbMetricKind,
+    redline: Double,
+    isPreviewing: Bool = false,
+    previewHeat: Double = 0,
+    previewOverdrive: Double = 0
+  ) -> (active: Bool, band: String, heat: Double, overdrive: Double) {
+    if isPreviewing {
+      let h = max(0, min(1, previewHeat))
+      let ov = max(0, min(1, previewOverdrive))
+      let active = h > 0.04
+      let band: String
+      if !active { band = "idle" }
+      else if ov > 0.15 || h >= 0.90 { band = "redline" }
+      else if h >= 0.72 { band = "overdrive" }
+      else if h >= 0.48 { band = "boost" }
+      else { band = "cruise" }
+      return (active, band, h, ov)
+    }
+
+    let safeRedline = max(50.0, redline)
+    let rawTPS: Double
+    switch metric {
+    case .outputSpeed: rawTPS = liveValue
+    case .totalThroughput: rawTPS = liveValue / 1000.0
+    case .costPerSec: rawTPS = liveValue / 0.0005
+    }
+
+    guard rawTPS.isFinite, rawTPS >= activationTPS else {
+      return (false, "idle", 0.0, 0.0)
+    }
+
+    let rawHeat = SpeedHeatSpring.rawHeat(value: liveValue, redline: safeRedline)
+    let overdrive = SpeedHeatSpring.rawOverdrive(value: liveValue, redline: safeRedline)
+    let cruiseCap = max(45.0, min(120.0, safeRedline * 0.15))
+    let boostCap = max(90.0, min(300.0, safeRedline * 0.375))
+    let overCap = max(160.0, min(600.0, safeRedline * 0.75))
+
+    let band: String
+    let rampedHeat: Double
+    if rawTPS < cruiseCap {
+      let k = (rawTPS - activationTPS) / max(1.0, cruiseCap - activationTPS)
+      band = "cruise"
+      rampedHeat = max(rawHeat, 0.38 + k * 0.18)
+    } else if rawTPS < boostCap {
+      let k = (rawTPS - cruiseCap) / max(1.0, boostCap - cruiseCap)
+      band = "boost"
+      rampedHeat = max(rawHeat, 0.56 + k * 0.22)
+    } else if rawTPS < overCap {
+      let k = (rawTPS - boostCap) / max(1.0, overCap - boostCap)
+      band = "overdrive"
+      rampedHeat = max(rawHeat, 0.78 + k * 0.18)
+    } else {
+      band = "redline"
+      rampedHeat = 1.0
+    }
+    return (true, band, min(1.0, rampedHeat), overdrive)
+  }
+}
+
+/// Agent Speed §8 96-light elliptical foot gauge ring, comet, orbiting agent lights, pulse ripples, and particles.
+struct CharacterStageEffectsView: View {
+  let layer: Layer
+  let heat: Double
+  let overdrive: Double
+  let accent: Color
+  let vendorColor: Color
+  let activeAgents: Int
+  let isActive: Bool
+  let animating: Bool
+  let intensity: Double
+  let pulseFlash: Bool
+  let recordFlash: Bool
+  let dark: Bool
+
+  enum Layer {
+    case back
+    case front
+  }
+
+  var body: some View {
+    TimelineView(.animation(minimumInterval: isActive ? 1.0 / 30.0 : 1.0 / 12.0, paused: !animating)) { timeline in
+      let t = timeline.date.timeIntervalSinceReferenceDate
+      Canvas { ctx, size in
+        guard intensity > 0 else { return }
+        switch layer {
+        case .back:
+          drawFootRingAndComet(ctx: ctx, size: size, t: t)
+          drawPulseAndPeak(ctx: ctx, size: size, t: t)
+          drawParticles(ctx: ctx, size: size, t: t, front: false)
+        case .front:
+          drawOrbitingAgents(ctx: ctx, size: size, t: t)
+          drawParticles(ctx: ctx, size: size, t: t, front: true)
+        }
+      }
+      .drawingGroup(opaque: false)
+      .allowsHitTesting(false)
+    }
+  }
+
+  private func drawFootRingAndComet(ctx: GraphicsContext, size: CGSize, t: Double) {
+    let cx = size.width * 0.5
+    let cy = size.height * 0.89
+    let rx = size.width * 0.40
+    let ry = size.height * 0.082
+
+    // Soft ambient pedestal glow
+    let glowAlpha = (isActive ? (0.28 + heat * 0.24) : 0.10) * min(1.4, intensity)
+    let glowRect = CGRect(x: cx - rx * 1.15, y: cy - ry * 1.8, width: rx * 2.3, height: ry * 3.6)
+    ctx.fill(
+      Path(ellipseIn: glowRect),
+      with: .radialGradient(
+        Gradient(colors: [accent.opacity(glowAlpha), vendorColor.opacity(glowAlpha * 0.45), .clear]),
+        center: CGPoint(x: cx, y: cy),
+        startRadius: 2,
+        endRadius: rx * 1.1
+      )
+    )
+
+    // 96-light ring (Agent Speed §8)
+    let lightCount = 96
+    let litCount = isActive ? max(8, Int((Double(lightCount) * min(1.0, heat)).rounded())) : 0
+    let cometPhase = (t * (0.45 + heat * 1.4 + overdrive * 0.7)).truncatingRemainder(dividingBy: 1.0)
+    let cometIdx = cometPhase * Double(lightCount)
+    let dotR = max(0.85, size.width * 0.011)
+
+    for i in 0..<lightCount {
+      let angle = (Double(i) / Double(lightCount)) * 2.0 * .pi + .pi * 0.5
+      let px = cx + cos(angle) * rx
+      let py = cy + sin(angle) * ry
+      let isLit = i < litCount
+      let rawDist = abs(Double(i) - cometIdx)
+      let cometDist = min(rawDist, Double(lightCount) - rawDist)
+      let isComet = isActive && cometDist < 6.0
+
+      let color: Color
+      let radius: CGFloat
+      if isComet {
+        let boost = max(0, 1.0 - cometDist / 6.0)
+        color = Color.white.opacity((0.65 + 0.35 * boost) * min(1.0, intensity))
+        radius = dotR * CGFloat(1.0 + boost * 1.25)
+      } else if isLit {
+        let frac = Double(i) / Double(max(1, lightCount - 1))
+        let col = HeroSpeedometerBezelView.freshColor(forFrac: frac, dark: dark, overdrive: overdrive)
+        color = col.opacity(min(1.0, (0.62 + 0.35 * heat) * intensity))
+        radius = dotR * 1.12
+      } else {
+        color = (dark ? Color.white : Color.black).opacity(dark ? 0.14 : 0.10)
+        radius = dotR * 0.75
+      }
+      ctx.fill(Path(ellipseIn: CGRect(x: px - radius, y: py - radius, width: radius * 2, height: radius * 2)), with: .color(color))
+    }
+  }
+
+  private func drawPulseAndPeak(ctx: GraphicsContext, size: CGSize, t: Double) {
+    let cx = size.width * 0.5
+    let cy = size.height * 0.89
+    let rx = size.width * 0.40
+    let ry = size.height * 0.082
+
+    if pulseFlash {
+      let p = (t * 1.8).truncatingRemainder(dividingBy: 1.0)
+      let erx = rx * CGFloat(1.0 + p * 0.65)
+      let ery = ry * CGFloat(1.0 + p * 0.95)
+      ctx.stroke(
+        Path(ellipseIn: CGRect(x: cx - erx, y: cy - ery, width: erx * 2, height: ery * 2)),
+        with: .color(accent.opacity((1.0 - p) * 0.75)),
+        lineWidth: 2.0
+      )
+    }
+
+    if recordFlash {
+      let gold = Color(red: 1.0, green: 0.82, blue: 0.28)
+      let pulse = 0.75 + 0.25 * sin(t * 9.0)
+      let erx = rx * 1.18
+      let ery = ry * 1.45
+      ctx.stroke(
+        Path(ellipseIn: CGRect(x: cx - erx, y: cy - ery, width: erx * 2, height: ery * 2)),
+        with: .color(gold.opacity(0.85 * pulse)),
+        lineWidth: 2.6
+      )
+    }
+  }
+
+  private func drawOrbitingAgents(ctx: GraphicsContext, size: CGSize, t: Double) {
+    guard isActive || activeAgents > 0 else { return }
+    let count = min(8, max(isActive ? 1 : 0, activeAgents))
+    guard count > 0 else { return }
+    let cx = size.width * 0.5
+    let cy = size.height * 0.58
+    let rx = size.width * 0.40
+    let ry = size.height * 0.095
+    let orbitSpeed = 0.65 + heat * 1.4 + overdrive * 0.8
+    for i in 0..<count {
+      let a = t * orbitSpeed + Double(i) * (2.0 * .pi / Double(count))
+      let frontFactor = sin(a) // >0 in front
+      guard frontFactor >= -0.15 else { continue }
+      let px = cx + cos(a) * rx
+      let py = cy + sin(a) * ry
+      let r = max(1.8, size.width * 0.017) * CGFloat(0.75 + 0.35 * max(0, frontFactor))
+      ctx.fill(
+        Path(ellipseIn: CGRect(x: px - r * 2.2, y: py - r * 2.2, width: r * 4.4, height: r * 4.4)),
+        with: .radialGradient(Gradient(colors: [accent.opacity(0.55), .clear]), center: CGPoint(x: px, y: py), startRadius: 0, endRadius: r * 2.2)
+      )
+      ctx.fill(
+        Path(ellipseIn: CGRect(x: px - r, y: py - r, width: r * 2, height: r * 2)),
+        with: .color(Color.white.opacity(0.92))
+      )
+    }
+  }
+
+  private func drawParticles(ctx: GraphicsContext, size: CGSize, t: Double, front: Bool) {
+    guard isActive else { return }
+    let total = min(28, max(6, Int((8 + heat * 16 + overdrive * 8) * min(1.5, intensity))))
+    let isRedline = heat >= 0.86 || overdrive > 0.12
+
+    for i in 0..<total {
+      let isFront = (Double(i).truncatingRemainder(dividingBy: 20) < 11) // 55% front, 45% back (§8)
+      if isFront != front { continue }
+
+      let seed = Double(i) * 1.6180339
+      let speed = 0.28 + (seed.truncatingRemainder(dividingBy: 0.34)) + heat * 0.42
+      let life = (t * speed + seed).truncatingRemainder(dividingBy: 1.0)
+      let xFrac = 0.10 + ((seed * 3.7).truncatingRemainder(dividingBy: 0.80))
+      let wobble = CGFloat(sin(life * 6.0 + seed * 4.0)) * size.width * 0.032
+      let px = size.width * CGFloat(xFrac) + wobble
+      let py = size.height * (0.90 - CGFloat(life) * 0.84)
+
+      let fade: Double
+      if life < 0.15 { fade = life / 0.15 }
+      else if life > 0.70 { fade = (1.0 - life) / 0.30 }
+      else { fade = 1.0 }
+      let alpha = fade * (0.42 + heat * 0.48) * min(1.2, intensity)
+
+      let color: Color
+      if isRedline && i % 3 == 0 {
+        color = Color(red: 1.0, green: 0.56, blue: 0.20) // embers
+      } else if i % 2 == 0 {
+        color = accent
+      } else {
+        color = dark ? Color(red: 1.0, green: 0.96, blue: 0.82) : vendorColor
+      }
+
+      let r = max(1.4, size.width * CGFloat(0.012 + (seed.truncatingRemainder(dividingBy: 0.010))))
+      if i % 3 == 1 {
+        // 4-point sparkle star (§8)
+        var star = Path()
+        let o = r * 1.85
+        let inn = r * 0.48
+        star.move(to: CGPoint(x: px, y: py - o))
+        star.addLine(to: CGPoint(x: px + inn, y: py - inn))
+        star.addLine(to: CGPoint(x: px + o, y: py))
+        star.addLine(to: CGPoint(x: px + inn, y: py + inn))
+        star.addLine(to: CGPoint(x: px, y: py + o))
+        star.addLine(to: CGPoint(x: px - inn, y: py + inn))
+        star.addLine(to: CGPoint(x: px - o, y: py))
+        star.addLine(to: CGPoint(x: px - inn, y: py - inn))
+        star.closeSubpath()
+        ctx.fill(star, with: .color(color.opacity(alpha)))
+      } else {
+        ctx.fill(
+          Path(ellipseIn: CGRect(x: px - r, y: py - r, width: r * 2, height: r * 2)),
+          with: .color(color.opacity(alpha))
+        )
+      }
+    }
+  }
+}
+
+/// Agent Speed §5 beat-synced groove, action pool, arm/face variant, spring smoothing & pose-swap driver.
 struct CompanionMotionDriver {
+  private enum ActionKind: String {
+    case nod, tilt, lookaround, stretch, yawn
+    case foottap, sway, hop, hops, spin, tiptoe, doubletake, swagger
+    case run, jump, jumpjoy
+    case wave, peace, fist, hip, idea
+  }
+
   private var blinkTimer: Double = 2.6
   private var blinkElapsed: Double = -1
   private var talkTimer: Double = 0
+  private var beatPhase: Double = 0
   private var lastBand: String = "idle"
   private var spinProgress: Double = -1
+  private var pendingSwapBand: String? = nil
+
+  // Action scheduler state
+  private var activeAction: ActionKind? = nil
+  private var actionElapsed: Double = 0
+  private var actionDuration: Double = 0
+  private var actionCooldown: Double = 1.6
+  private var recentActions: [ActionKind] = []
+  private var rngState: UInt64 = 0x51A7E2D9C4B3861F
+
+  // Spring-like parameter smoothing state
+  private var smoothed: [String: Float] = [:]
+
+  static func bpm(forBand band: String, heat: Double, overdrive: Double) -> Double {
+    switch band {
+    case "idle": return 56.0
+    case "cruise": return 80.0 + heat * 12.0
+    case "boost": return 102.0 + heat * 14.0
+    case "overdrive": return 122.0 + heat * 10.0
+    case "redline": return 138.0 + overdrive * 12.0
+    default: return 68.0
+    }
+  }
+
+  private mutating func nextUnitRandom() -> Double {
+    rngState &+= 0x9E3779B97F4A7C15
+    var z = rngState
+    z = (z ^ (z >> 30)) &* 0xBF58476D1CE4E5B9
+    z = (z ^ (z >> 27)) &* 0x94D049BB133111EB
+    let out = z ^ (z >> 31)
+    return Double(out >> 11) / Double(1 << 53)
+  }
+
+  private static func actionPool(forBand band: String) -> [ActionKind] {
+    switch band {
+    case "idle": return [.nod, .tilt, .lookaround, .stretch, .yawn]
+    case "cruise": return [.nod, .tilt, .foottap, .sway, .hop, .wave, .peace, .idea, .hip]
+    case "boost": return [.hop, .hops, .spin, .tiptoe, .foottap, .sway, .doubletake, .swagger, .wave, .fist, .peace]
+    case "overdrive": return [.hops, .spin, .run, .jump, .jumpjoy, .doubletake, .swagger, .fist, .wave]
+    case "redline": return [.jumpjoy, .jump, .hops, .spin, .run, .fist]
+    default: return [.nod, .tilt]
+    }
+  }
+
+  private static func duration(of action: ActionKind) -> Double {
+    switch action {
+    case .nod: return 0.9
+    case .tilt: return 1.2
+    case .lookaround: return 1.7
+    case .stretch: return 1.9
+    case .yawn: return 1.8
+    case .foottap: return 1.4
+    case .sway: return 2.1
+    case .hop: return 0.68
+    case .hops: return 1.15
+    case .spin: return 0.72
+    case .tiptoe: return 1.35
+    case .doubletake: return 0.85
+    case .swagger: return 1.75
+    case .run: return 1.55
+    case .jump: return 0.92
+    case .jumpjoy: return 1.18
+    case .wave: return 1.55
+    case .peace: return 1.45
+    case .fist: return 1.30
+    case .hip: return 1.55
+    case .idea: return 1.45
+    }
+  }
+
+  private static func gapRange(forBand band: String) -> (Double, Double) {
+    switch band {
+    case "idle": return (3.5, 6.5)
+    case "cruise": return (2.0, 3.8)
+    case "boost": return (1.1, 2.4)
+    case "overdrive": return (0.55, 1.35)
+    case "redline": return (0.35, 0.95)
+    default: return (2.5, 4.5)
+    }
+  }
 
   mutating func nextFrame(
     time: Double,
@@ -327,97 +698,317 @@ struct CompanionMotionDriver {
     overdrive: Double,
     isActive: Bool,
     band: String,
+    targetPoseReady: Bool,
+    availableParams: Set<String>,
+    objectSide: String?,
     pointerOffset: CGPoint?
   ) -> (params: [String: Float], swapNeeded: Bool, pendingBand: String?) {
-    var p: [String: Float] = [:]
-    let h = Float(max(0, min(1, heat)))
-    let ov = Float(max(0, min(1, overdrive)))
-    let tempo = isActive ? (1.6 + Double(h) * 3.8 + Double(ov) * 1.8) : 0.85
+    var target: [String: Float] = [:]
+    let h = max(0.0, min(1.0, heat))
+    let ov = max(0.0, min(1.0, overdrive))
+    let safeDt = min(0.05, max(0.0, dt))
 
-    // Breathing & lively speed-reactive body motion.
-    p["Breath"] = Float(sin(time * (isActive ? 2.4 + Double(h) * 2.5 : 1.35)) * 0.5 + 0.5)
-    p["BodySway"] = Float(sin(time * tempo * 0.55) * (isActive ? (0.18 + Double(h) * 0.55) : 0.08))
-    p["BodyAngleZ"] = Float(sin(time * tempo * 0.55 + 0.4) * (isActive ? (0.14 + Double(h) * 0.46) : 0.06))
-    p["Hip"] = Float(sin(time * tempo * 1.1) * (isActive ? (0.12 + Double(h) * 0.45) : 0.04))
-    p["PosY"] = isActive ? Float(abs(sin(time * tempo * 1.1)) * (0.04 + Double(h) * 0.24)) : 0
-    p["Squash"] = isActive ? Float(-cos(time * tempo * 2.2) * (0.04 + Double(h) * 0.16)) : Float(sin(time * 1.3) * 0.02)
-    p["Lean"] = Float(sin(time * tempo * 0.55) * (isActive ? (0.10 + Double(h) * 0.35) : 0.03))
-    p["Wind"] = Float(isActive ? (0.25 + Double(h) * 0.65) : 0.12)
+    let bpm = Self.bpm(forBand: lastBand, heat: h, overdrive: ov)
+    beatPhase += safeDt * (bpm / 60.0)
+    let b = beatPhase * 2.0 * .pi
+    let halfB = beatPhase * .pi
+    let freeSide = (objectSide == "right") ? "left" : "right"
+    let objSide = (objectSide == "right") ? "right" : "left"
 
-    // Head drift + cursor gaze.
+    // 1. Per-band groove choreography (Agent Speed §5: 56 -> 140 BPM).
+    let breathFreq = isActive ? (2.1 + h * 1.4) : 1.35
+    target["Breath"] = Float(sin(time * breathFreq) * 0.5 + 0.5)
+    target["Wind"] = Float(lastBand == "redline" ? 0.95 : (lastBand == "overdrive" ? 0.72 : (lastBand == "boost" ? 0.52 : (isActive ? 0.34 : 0.14))))
+
+    switch lastBand {
+    case "idle":
+      target["BodySway"] = Float(sin(halfB * 0.65) * 0.08)
+      target["BodyAngleZ"] = Float(sin(halfB * 0.65 + 0.3) * 0.06)
+      target["Hip"] = Float(sin(halfB * 0.65) * 0.05)
+      target["Lean"] = 0
+      target["PosX"] = 0
+      target["PosY"] = 0
+      target["Squash"] = Float(sin(time * 1.35) * 0.02)
+      target["AngleX"] = Float(sin(time * 0.7) * 0.14)
+      target["AngleY"] = Float(cos(time * 0.55) * 0.08)
+      target["AngleZ"] = Float(sin(halfB * 0.65 + 0.6) * 0.08)
+    case "cruise":
+      target["BodySway"] = Float(sin(halfB) * 0.24)
+      target["BodyAngleZ"] = Float(sin(halfB + 0.35) * 0.20)
+      target["Hip"] = Float(sin(halfB) * 0.22)
+      target["Lean"] = Float(sin(halfB) * 0.14)
+      target["PosX"] = Float(sin(halfB) * 0.035)
+      target["PosY"] = Float(abs(sin(halfB)) * 0.07)
+      target["Squash"] = Float(-cos(b) * 0.05)
+      target["Arm.\(freeSide)"] = Float(sin(halfB) * 0.28)
+      target["Forearm.\(freeSide)"] = Float(sin(halfB - 0.5) * 0.25)
+      target["Arm.\(objSide)"] = Float(-sin(halfB) * 0.14)
+      target["AngleZ"] = Float(sin(halfB + 0.7) * 0.20)
+    case "boost":
+      target["BodySway"] = Float(sin(halfB) * 0.42)
+      target["BodyAngleZ"] = Float(sin(halfB + 0.3) * 0.34)
+      target["Hip"] = Float(sin(halfB) * 0.40)
+      target["Lean"] = Float(sin(halfB) * 0.26)
+      target["PosX"] = Float(sin(halfB) * 0.07)
+      target["PosY"] = Float(abs(sin(b * 0.5)) * 0.15)
+      target["Squash"] = Float(-cos(b) * 0.09)
+      target["SkirtFlare"] = Float(abs(sin(halfB)) * 0.30)
+      target["FootLift"] = Float(max(0, sin(b)) * 0.28)
+      target["FootPoint"] = Float(max(0, -sin(b)) * 0.25)
+      target["Arm.\(freeSide)"] = Float(sin(halfB) * 0.52)
+      target["Forearm.\(freeSide)"] = Float(sin(halfB - 0.45) * 0.44)
+      target["Shoulder.\(freeSide)"] = Float(sin(b) * 0.22)
+      target["Arm.\(objSide)"] = Float(-sin(halfB) * 0.26)
+      target["AngleZ"] = Float(sin(halfB + 0.55) * 0.32)
+    case "overdrive":
+      target["BodySway"] = Float(sin(halfB) * 0.58)
+      target["BodyAngleZ"] = Float(sin(halfB + 0.25) * 0.48)
+      target["Hip"] = Float(sin(halfB) * 0.54)
+      target["Lean"] = Float(sin(halfB) * 0.38)
+      target["PosX"] = Float(sin(halfB) * 0.11)
+      target["PosY"] = Float(abs(sin(b * 0.5)) * 0.25)
+      target["Squash"] = Float(-cos(b) * 0.13)
+      target["SkirtFlare"] = Float(abs(sin(halfB)) * 0.48)
+      target["FootLift"] = Float(max(0, sin(b)) * 0.44)
+      target["FootPoint"] = Float(max(0, -sin(b)) * 0.38)
+      target["Arm.\(freeSide)"] = Float(sin(halfB) * 0.72)
+      target["Forearm.\(freeSide)"] = Float(cos(halfB) * 0.55)
+      target["Shoulder.\(freeSide)"] = Float(sin(b) * 0.35)
+      target["Arm.\(objSide)"] = Float(-sin(halfB) * 0.36)
+      target["AngleZ"] = Float(sin(halfB + 0.45) * 0.42)
+    default: // redline (140+ BPM full throttle)
+      target["BodySway"] = Float(sin(halfB) * 0.72)
+      target["BodyAngleZ"] = Float(sin(halfB + 0.2) * 0.62)
+      target["Hip"] = Float(sin(halfB) * 0.68)
+      target["Lean"] = Float(sin(halfB) * 0.46)
+      target["PosX"] = Float(sin(halfB) * 0.15)
+      target["PosY"] = Float(abs(sin(b * 0.5)) * 0.36)
+      target["Squash"] = Float(-cos(b) * 0.17)
+      target["SkirtFlare"] = Float(0.30 + abs(sin(halfB)) * 0.62)
+      target["FootLift"] = Float(max(0, sin(b)) * 0.58)
+      target["FootPoint"] = Float(max(0, -sin(b)) * 0.52)
+      target["Arm.\(freeSide)"] = Float(sin(halfB) * 0.88)
+      target["Forearm.\(freeSide)"] = Float(cos(halfB) * 0.68)
+      target["Shoulder.\(freeSide)"] = Float(sin(b) * 0.46)
+      target["Arm.\(objSide)"] = Float(-sin(halfB) * 0.48)
+      target["AngleZ"] = Float(sin(halfB + 0.35) * 0.52)
+    }
+
+    // 2. Action scheduler (shuffled per-band pool, skipping last 3 played).
+    if let action = activeAction {
+      actionElapsed += safeDt
+      if actionElapsed >= actionDuration {
+        activeAction = nil
+        let (lo, hi) = Self.gapRange(forBand: lastBand)
+        actionCooldown = lo + (hi - lo) * nextUnitRandom()
+      } else {
+        let u = min(1.0, max(0.0, actionElapsed / max(0.05, actionDuration)))
+        applyAction(action, progress: u, freeSide: freeSide, availableParams: availableParams, into: &target)
+      }
+    } else if spinProgress < 0 {
+      actionCooldown -= safeDt
+      if actionCooldown <= 0 {
+        let pool = Self.actionPool(forBand: lastBand).filter { act in
+          switch act {
+          case .wave, .peace, .fist, .hip, .idea:
+            return availableParams.contains("Var.\(act.rawValue)")
+          default:
+            return true
+          }
+        }
+        let fresh = pool.filter { !recentActions.contains($0) }
+        let choices = fresh.isEmpty ? pool : fresh
+        if !choices.isEmpty {
+          let idx = min(choices.count - 1, Int(nextUnitRandom() * Double(choices.count)))
+          let pick = choices[idx]
+          activeAction = pick
+          actionElapsed = 0
+          actionDuration = Self.duration(of: pick)
+          recentActions.append(pick)
+          if recentActions.count > 3 { recentActions.removeFirst() }
+        }
+      }
+    }
+
+    // 3. Cursor gaze & head tracking
     let lookX = Float(max(-1, min(1, (pointerOffset?.x ?? 0) * 1.25)))
     let lookY = Float(max(-1, min(1, (pointerOffset?.y ?? 0) * 1.25)))
-    p["AngleX"] = Float(sin(time * tempo * 0.35) * 0.14) + lookX * 0.65
-    p["AngleY"] = Float(cos(time * tempo * 0.28) * 0.10) - lookY * 0.45
-    p["AngleZ"] = Float(sin(time * tempo * 0.55 + 0.9) * (isActive ? (0.16 + Double(h) * 0.42) : 0.08))
-    p["EyeBallX"] = lookX * 0.85
-    p["EyeBallY"] = lookY * 0.85
+    target["AngleX"] = (target["AngleX"] ?? 0) + lookX * 0.65
+    target["AngleY"] = (target["AngleY"] ?? 0) - lookY * 0.45
+    target["EyeBallX"] = lookX * 0.85
+    target["EyeBallY"] = lookY * 0.85
 
-    // Natural blinks (close 0.07s, hold 0.04s, open 0.09s).
-    blinkTimer -= dt
+    // 4. Blinks (close 0.07s, shut 0.04s, open 0.09s)
+    blinkTimer -= safeDt
     if blinkTimer <= 0 && blinkElapsed < 0 {
       blinkElapsed = 0
-      blinkTimer = 2.4 + Double((Int(time * 137) & 31)) / 12.0
+      blinkTimer = 2.1 + nextUnitRandom() * 2.8
     }
     var eyeOpen: Float = 1.0
     if blinkElapsed >= 0 {
-      blinkElapsed += dt
-      if blinkElapsed < 0.07 {
-        eyeOpen = Float(1.0 - blinkElapsed / 0.07)
-      } else if blinkElapsed < 0.11 {
-        eyeOpen = 0
-      } else if blinkElapsed < 0.20 {
-        eyeOpen = Float((blinkElapsed - 0.11) / 0.09)
-      } else {
-        blinkElapsed = -1
-        eyeOpen = 1.0
-      }
+      blinkElapsed += safeDt
+      if blinkElapsed < 0.07 { eyeOpen = Float(1.0 - blinkElapsed / 0.07) }
+      else if blinkElapsed < 0.11 { eyeOpen = 0 }
+      else if blinkElapsed < 0.20 { eyeOpen = Float((blinkElapsed - 0.11) / 0.09) }
+      else { blinkElapsed = -1; eyeOpen = 1.0 }
     }
-    p["EyeOpen.left"] = eyeOpen
-    p["EyeOpen.right"] = eyeOpen
-    p["Var.gaze-closed"] = eyeOpen < 0.45 ? 1.0 : 0.0
+    target["EyeOpen.left"] = eyeOpen
+    target["EyeOpen.right"] = eyeOpen
+    target["Var.gaze-closed"] = eyeOpen < 0.45 ? 1.0 : 0.0
 
-    // Expression & light lip-flap while actively generating.
+    // 5. Per-band expression patches (Agent Speed §5 *Faces*: cruise/boost smile, overdrive focused, redline excited)
+    let exprID: String?
+    switch lastBand {
+    case "cruise", "boost": exprID = "Var.expr-smile"
+    case "overdrive": exprID = "Var.expr-focused"
+    case "redline": exprID = "Var.expr-excited"
+    default: exprID = nil
+    }
+    if let expr = exprID, availableParams.contains(expr) {
+      target[expr] = 1.0
+    }
+    if activeAction == .yawn, availableParams.contains("Var.expr-yawn") {
+      target["Var.expr-yawn"] = 1.0
+    }
     if isActive {
-      p["Var.expr-excited"] = h > 0.72 ? 1.0 : 0.0
-      p["Var.expr-smile"] = h <= 0.72 ? 1.0 : 0.0
-      talkTimer += dt
-      let phase = (talkTimer * (3.2 + Double(h) * 2.5)).truncatingRemainder(dividingBy: 3.0)
-      if phase < 0.45 {
-        p["Var.mouth-a"] = 1.0
-      } else if phase < 0.75 {
-        p["Var.mouth-o"] = 1.0
+      talkTimer += safeDt
+      let phase = (talkTimer * (3.4 + h * 2.6)).truncatingRemainder(dividingBy: 3.4)
+      if phase < 0.42, availableParams.contains("Var.mouth-a") {
+        target["Var.mouth-a"] = 1.0
+      } else if phase < 0.72, availableParams.contains("Var.mouth-o") {
+        target["Var.mouth-o"] = 1.0
       }
     }
 
-    // Subtle edge-on spin transition when speed band changes.
+    // 6. Smooth parameters with fast exponential spring response (except instant patches & Spin).
+    let alpha = Float(1.0 - exp(-safeDt * 12.0))
+    var out: [String: Float] = [:]
+    for (k, v) in target {
+      if k.hasPrefix("Var.") || k.hasPrefix("EyeOpen") {
+        out[k] = v
+      } else {
+        let prev = smoothed[k] ?? 0
+        let next = prev + (v - prev) * alpha
+        smoothed[k] = next
+        out[k] = next
+      }
+    }
+
+    // 7. Pose swap (Agent Speed §6): only swap once targetPoseReady == true (never get stuck on idle!).
     var swapNeeded = false
-    var pendingBand: String? = nil
-    if band != lastBand && spinProgress < 0 {
+    if band != lastBand && spinProgress < 0 && targetPoseReady {
       spinProgress = 0
-      pendingBand = band
+      pendingSwapBand = band
     }
     if spinProgress >= 0 {
       let prev = spinProgress
-      spinProgress += dt
+      spinProgress += safeDt
       if prev < 0.20 && spinProgress >= 0.20 {
         swapNeeded = true
-        lastBand = band
-        p["Spin"] = 0.75
+        if let targetBand = pendingSwapBand { lastBand = targetBand }
+        activeAction = nil
+        actionCooldown = 0.55
+        out["Spin"] = 0.75
       } else if spinProgress < 0.20 {
         let k = spinProgress / 0.20
-        p["Spin"] = Float(0.25 * k * k)
+        out["Spin"] = Float(0.25 * k * k)
       } else if spinProgress < 0.52 {
         let k = (spinProgress - 0.20) / 0.32
         let easeOut = 1.0 - pow(1.0 - k, 3.0)
-        p["Spin"] = Float(0.75 + 0.25 * easeOut)
-        p["SkirtFlare"] = Float((1.0 - easeOut) * 0.45)
+        out["Spin"] = Float(0.75 + 0.25 * easeOut)
+        out["SkirtFlare"] = Float((1.0 - easeOut) * 0.65)
+        out["Squash"] = Float(-sin((1.0 - easeOut) * .pi) * 0.14)
       } else {
         spinProgress = -1
-        p["Spin"] = 0
+        pendingSwapBand = nil
+        out["Spin"] = 0
       }
     }
-    return (p, swapNeeded, pendingBand ?? (band != lastBand ? band : nil))
+    return (out, swapNeeded, pendingSwapBand ?? (band != lastBand ? band : nil))
+  }
+
+  private func applyAction(
+    _ action: ActionKind,
+    progress u: Double,
+    freeSide: String,
+    availableParams: Set<String>,
+    into target: inout [String: Float]
+  ) {
+    let env = sin(u * .pi)
+    switch action {
+    case .nod:
+      target["AngleY"] = (target["AngleY"] ?? 0) - Float(sin(u * 2.0 * .pi) * 0.55 * env)
+    case .tilt:
+      target["AngleZ"] = (target["AngleZ"] ?? 0) + Float(0.68 * env)
+    case .lookaround:
+      target["AngleX"] = (target["AngleX"] ?? 0) + Float(sin(u * 2.0 * .pi) * 0.72)
+    case .stretch:
+      target["Squash"] = Float(0.16 * env)
+      target["Arm.\(freeSide)"] = Float(-0.78 * env)
+      target["Breath"] = Float(0.5 + 0.5 * env)
+    case .yawn:
+      target["AngleY"] = Float(0.32 * env)
+      target["Squash"] = Float(0.08 * env)
+    case .foottap:
+      target["FootLift"] = Float(abs(sin(u * 4.0 * .pi)) * 0.65)
+      target["FootPoint"] = Float(abs(cos(u * 4.0 * .pi)) * 0.45)
+    case .sway:
+      target["Hip"] = Float(sin(u * 2.0 * .pi) * 0.72)
+      target["BodySway"] = Float(sin(u * 2.0 * .pi) * 0.62)
+      target["PosX"] = Float(sin(u * 2.0 * .pi) * 0.14)
+    case .hop:
+      let air = sin(u * .pi)
+      target["PosY"] = Float(air * 0.52)
+      target["Squash"] = Float(u < 0.18 || u > 0.82 ? -0.18 : (air * 0.22))
+      target["SkirtFlare"] = Float(air * 0.55)
+    case .hops:
+      let two = abs(sin(u * 2.0 * .pi))
+      target["PosY"] = Float(two * 0.58)
+      target["Squash"] = Float(two < 0.2 ? -0.20 : two * 0.20)
+      target["SkirtFlare"] = Float(two * 0.65)
+    case .spin:
+      target["Spin"] = Float(u)
+      target["SkirtFlare"] = Float(env * 0.85)
+      target["PosY"] = Float(env * 0.22)
+    case .tiptoe:
+      target["PosY"] = Float(env * 0.18)
+      target["Squash"] = Float(env * 0.15)
+      target["FootPoint"] = Float(env * 0.75)
+    case .doubletake:
+      target["AngleX"] = Float(sin(u * 2.0 * .pi) * 0.85)
+      target["PosY"] = Float(max(0, sin(u * .pi)) * 0.22)
+    case .swagger:
+      target["Hip"] = Float(0.75 * env)
+      target["AngleY"] = Float(0.28 * env)
+      target["Shoulder.\(freeSide)"] = Float(0.45 * env)
+    case .run:
+      target["PosX"] = Float(sin(u * 2.0 * .pi) * 0.22)
+      target["PosY"] = Float(abs(sin(u * 4.0 * .pi)) * 0.34)
+      target["Lean"] = Float(sin(u * 2.0 * .pi) * 0.48)
+      target["FootLift"] = Float(abs(sin(u * 4.0 * .pi)) * 0.75)
+      target["SkirtFlare"] = Float(0.45 + 0.40 * env)
+    case .jump:
+      let arc = sin(u * .pi)
+      target["PosY"] = Float(arc * 0.76)
+      target["Squash"] = Float(u < 0.16 ? -0.22 : (u > 0.84 ? -0.22 : arc * 0.24))
+      target["SkirtFlare"] = Float(arc * 0.78)
+    case .jumpjoy:
+      let arc = abs(sin(u * 2.0 * .pi))
+      target["PosY"] = Float(arc * 0.82)
+      target["Squash"] = Float(arc < 0.15 ? -0.22 : arc * 0.24)
+      target["Arm.\(freeSide)"] = Float(-0.92 * env)
+      target["SkirtFlare"] = Float(0.40 + arc * 0.55)
+    case .wave, .peace, .fist, .hip, .idea:
+      let key = "Var.\(action.rawValue)"
+      if availableParams.contains(key) {
+        let fade = u < 0.15 ? (u / 0.15) : (u > 0.85 ? ((1.0 - u) / 0.15) : 1.0)
+        target[key] = Float(fade)
+        let armKey = "Arm.\(freeSide)@\(action.rawValue)"
+        let forearmKey = "Forearm.\(freeSide)@\(action.rawValue)"
+        if availableParams.contains(armKey) { target[armKey] = Float(sin(u * 4.0 * .pi) * 0.45) }
+        if availableParams.contains(forearmKey) { target[forearmKey] = Float(cos(u * 4.0 * .pi) * 0.65) }
+      }
+    }
   }
 }
 
@@ -600,7 +1191,10 @@ final class CharacterMetalNSView: NSView {
       self.hasShownMetalFrame = false
       self.fallbackImageView.isHidden = false
       self.fallbackImageView.image = NSImage(contentsOf: pack.previewURL)
-      loadPoseAsync(band: "idle", pack: pack)
+      // Preload all 5 speed-band poses immediately so high-speed swaps are instant!
+      for b in ["idle", "cruise", "boost", "overdrive", "redline"] {
+        loadPoseAsync(band: b, pack: pack)
+      }
     }
     if loadedPoses[band] == nil, let currentPack = self.pack {
       loadPoseAsync(band: band, pack: currentPack)
@@ -705,6 +1299,8 @@ final class CharacterMetalNSView: NSView {
       }
     }
 
+    let activeEval = (loadedPoses[activeBand] ?? pose).evaluator
+    let targetReady = loadedPoses[targetBand] != nil
     var motionState = motion.nextFrame(
       time: now,
       dt: animating ? dt : 0,
@@ -712,6 +1308,9 @@ final class CharacterMetalNSView: NSView {
       overdrive: overdrive,
       isActive: isActive,
       band: targetBand,
+      targetPoseReady: targetReady,
+      availableParams: activeEval.availableParamIDs,
+      objectSide: activeEval.objectSide,
       pointerOffset: pointerOffset
     )
     if motionState.swapNeeded, let next = motionState.pendingBand, loadedPoses[next] != nil {
@@ -727,10 +1326,23 @@ final class CharacterMetalNSView: NSView {
     )
     let worlds = eval.computeWorldMatrices(params: motionState.params)
 
-    // Fit full canvas cleanly inside view (feet pinned near bottom edge).
-    let cw = eval.canvasWidth
+    // Agent Speed §6 feet-anchored median scale alignment relative to idle pose.
     let ch = eval.canvasHeight
-    let fitScale: Float = 1.92 / max(cw, ch)
+    var poseScale: Float = 1.0
+    if let idleEval = loadedPoses["idle"]?.evaluator, activeBand != "idle" {
+      let idleF2F = max(1, idleEval.feetPoint.y - idleEval.faceCenterY)
+      let poseF2F = max(1, eval.feetPoint.y - eval.faceCenterY)
+      let r1 = idleF2F / poseF2F
+      let r2 = idleEval.faceDiag / max(1, eval.faceDiag)
+      let r3 = idleEval.torsoLength / max(1, eval.torsoLength)
+      let sorted = [r1, r2, r3].sorted()
+      poseScale = max(0.65, min(1.55, sorted[1]))
+    }
+    let baseScale: Float = 1.88 / max(1, (loadedPoses["idle"]?.evaluator.canvasHeight ?? ch))
+    let fitScale = baseScale * poseScale
+    let anchorFeetX = eval.feetPoint.x
+    let anchorFeetY = eval.feetPoint.y
+    let ndcFeetY: Float = -0.94
     var vertices: [SkinnedVertex] = []
     vertices.reserveCapacity(18_000)
 
@@ -742,8 +1354,8 @@ final class CharacterMetalNSView: NSView {
       var transformed = Array(repeating: SIMD2<Float>(0, 0), count: vCount)
       for vIdx in 0..<vCount {
         let p = eval.skinVertex(part, vertexIndex: vIdx, worlds: worlds)
-        let ndcX = (p.x - cw * 0.5) * fitScale
-        let ndcY = (ch * 0.5 - p.y) * fitScale - 0.02
+        let ndcX = (p.x - anchorFeetX) * fitScale
+        let ndcY = ndcFeetY + (anchorFeetY - p.y) * fitScale
         transformed[vIdx] = SIMD2<Float>(ndcX, ndcY)
       }
       for tIdx in stride(from: 0, to: part.triangles.count - 2, by: 3) {

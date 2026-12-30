@@ -580,7 +580,7 @@ struct QuotaWindowReading: Identifiable, Sendable {
 }
 
 enum OrbStyleKind: String, CaseIterable, Codable, Identifiable, Sendable {
-  case led, needle, liquid, reactor, minimal, character
+  case led, needle, liquid, reactor, minimal, character, streetball
   var id: String { rawValue }
   var title: String {
     switch self {
@@ -590,6 +590,7 @@ enum OrbStyleKind: String, CaseIterable, Codable, Identifiable, Sendable {
     case .reactor: return "反应堆"
     case .minimal: return "极简圆环"
     case .character: return "伴侣角色"
+    case .streetball: return "街球唱跳"
     }
   }
 
@@ -601,6 +602,7 @@ enum OrbStyleKind: String, CaseIterable, Codable, Identifiable, Sendable {
     case .reactor: return "反向旋转的能量环越转越快，红线时迸出电弧。"
     case .minimal: return "只有数字、细圆环和称号；最安静，缩小也清楚。"
     case .character: return "AI 娘站在桌面上随速度舞动，速度、性能、网速和费用浮在她身旁；角色跟着最快的模型更换。"
+    case .streetball: return "原创街球达人边拍篮球边唱跳；速度越快，运球、舞步与音符律动越快。"
     }
   }
 }
@@ -713,6 +715,20 @@ enum EffectsIntensity: String, CaseIterable, Codable, Identifiable, Sendable {
     case .normal: return 1.0
     case .full: return 1.75
     }
+  }
+
+  var descriptionText: String {
+    switch self {
+    case .off: return "关闭全部动效与粒子，最省电。"
+    case .subtle: return "轻盈微动与柔和光晕，适合安静办公。"
+    case .normal: return "均衡的速度反馈、波纹与主题动效。"
+    case .full: return "强化光晕、音符/电弧与加速冲击感。"
+    }
+  }
+
+  func effectiveMultiplier(reduceMotion: Bool) -> Double {
+    guard reduceMotion else { return multiplier }
+    return min(multiplier, EffectsIntensity.subtle.multiplier)
   }
 }
 

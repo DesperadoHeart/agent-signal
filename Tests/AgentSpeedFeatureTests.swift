@@ -392,6 +392,40 @@ import SQLite3
       "All OrbConfig size presets are within valid bounds")
     expect(OrbStyleKind.allCases.allSatisfy { !$0.descriptionText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty },
       "All OrbStyleKind values have non-empty descriptions")
+    expect(OrbStyleKind.allCases.contains(.streetball) && OrbStyleKind.streetball.title == "街球唱跳",
+      "OrbStyleKind includes streetball style")
+    // Sample the loop seam as well as both dribbles. A step must never teleport a joint
+    // or put the ball below the floor, even at phases between the authored poses.
+    let opening = StreetballMotion.pose(cycle: 0)
+    var previous = opening
+    var smooth = true
+    var aboveFloor = true
+    for index in 1...480 {
+      let pose = StreetballMotion.pose(cycle: Double(index) / 480)
+      for (a, b) in [(previous.head, pose.head), (previous.hip, pose.hip),
+                     (previous.lHand, pose.lHand), (previous.rHand, pose.rHand),
+                     (previous.lFoot, pose.lFoot), (previous.rFoot, pose.rFoot),
+                     (previous.ballPos, pose.ballPos)] {
+        smooth = smooth && hypot(a.x - b.x, a.y - b.y) < 3
+      }
+      aboveFloor = aboveFloor && pose.ballPos.y + StreetballMotion.radius <= StreetballMotion.floorY + 0.001
+      previous = pose
+    }
+    expect(smooth && previous.ballPos == opening.ballPos, "Streetball motion loops without jumps")
+    expect(aboveFloor, "Basketball stays above the studio floor")
+    for frame in [4.5, 21.5] {
+      let bounce = StreetballMotion.pose(cycle: frame / 40)
+      expect(bounce.ballBetweenLegs && abs(bounce.impact - 1) < 0.001,
+             "Basketball touches down between the legs on beat \(frame)")
+    }
+    let clock = StreetballPhaseClock()
+    clock.advance(to: 1, heat: 1, overdrive: 1, isActive: true, animating: true)
+    clock.advance(to: 1.04, heat: 1, overdrive: 1, isActive: true, animating: true)
+    let paused = clock.cyclePhase
+    clock.advance(to: 2, heat: 0, overdrive: 0, isActive: false, animating: false)
+    clock.advance(to: 100, heat: 0, overdrive: 0, isActive: false, animating: true)
+    expect(paused > 0 && paused == clock.cyclePhase, "Streetball pause preserves phase")
+
 
     // 15. CharacterPackStore security allowlist, path validation, vendor mapping, and RigEvaluator math
     expect(CharacterPackConstants.isAllowedURL(URL(string: "https://github.com/zoefix/agent-speed/releases/download/characters/catalog.json")!),
@@ -488,6 +522,54 @@ import SQLite3
       "Allows api.github.com HTTPS")
     expect(!AppUpdateConstants.isAllowedURL(URL(string: "https://example.com/app.zip")!),
       "Rejects untrusted update download host")
+
+    // 17. EffectsIntensity reduce-motion cap & descriptions
+    expect(EffectsIntensity.full.effectiveMultiplier(reduceMotion: false) == 1.75, "Full intensity multiplier is 1.75")
+    expect(EffectsIntensity.full.effectiveMultiplier(reduceMotion: true) == EffectsIntensity.subtle.multiplier,
+      "Reduce Motion caps full intensity at subtle")
+    expect(EffectsIntensity.off.effectiveMultiplier(reduceMotion: true) == 0, "Off stays 0 under Reduce Motion")
+    expect(EffectsIntensity.allCases.allSatisfy { !$0.descriptionText.isEmpty },
+      "All EffectsIntensity values have descriptions")
+
+    // 18. CharacterEffectsModel 20 tok/s activation & band ramp
+    let fxIdle = CharacterEffectsModel.evaluate(liveValue: 19.9, metric: .outputSpeed, redline: 2000)
+    expect(!fxIdle.active && fxIdle.band == "idle" && fxIdle.heat == 0,
+      "Character stays idle below 20 tok/s")
+    let fx20 = CharacterEffectsModel.evaluate(liveValue: 20.0, metric: .outputSpeed, redline: 2000)
+    expect(fx20.active && fx20.band == "cruise" && fx20.heat >= 0.38,
+      "Character activates effects immediately at 20 tok/s even with high redline")
+    let fxBoost = CharacterEffectsModel.evaluate(liveValue: 150.0, metric: .outputSpeed, redline: 2000)
+    expect(fxBoost.active && fxBoost.band == "boost" && fxBoost.heat > fx20.heat,
+      "Character escalates to boost band at 150 tok/s")
+    let fxRedline = CharacterEffectsModel.evaluate(liveValue: 2200.0, metric: .outputSpeed, redline: 2000)
+    expect(fxRedline.active && fxRedline.band == "redline" && fxRedline.heat == 1.0 && fxRedline.overdrive > 0,
+      "Character hits redline with overdrive above redline")
+
+    // 19. CompanionMotionDriver BPM ramp & safe pose-swap gate
+    let bIdle = CompanionMotionDriver.bpm(forBand: "idle", heat: 0, overdrive: 0)
+    let bCruise = CompanionMotionDriver.bpm(forBand: "cruise", heat: 0.4, overdrive: 0)
+    let bBoost = CompanionMotionDriver.bpm(forBand: "boost", heat: 0.65, overdrive: 0)
+    let bOver = CompanionMotionDriver.bpm(forBand: "overdrive", heat: 0.85, overdrive: 0)
+    let bRed = CompanionMotionDriver.bpm(forBand: "redline", heat: 1.0, overdrive: 0.4)
+    expect(bIdle == 56 && bIdle < bCruise && bCruise < bBoost && bBoost < bOver && bOver < bRed && bRed >= 138,
+      "Character beat clock ramps 56 -> 140+ BPM across speed bands")
+
+    var driver = CompanionMotionDriver()
+    let notReady = driver.nextFrame(
+      time: 1.0, dt: 0.05, heat: 0.9, overdrive: 0.2, isActive: true,
+      band: "redline", targetPoseReady: false, availableParams: [], objectSide: "left", pointerOffset: nil
+    )
+    expect(!notReady.swapNeeded && notReady.pendingBand == "redline",
+      "Pose swap waits until target pose assets finish loading")
+    var swapped = false
+    for step in 0..<10 {
+      let f = driver.nextFrame(
+        time: 1.0 + Double(step) * 0.04, dt: 0.04, heat: 0.9, overdrive: 0.2, isActive: true,
+        band: "redline", targetPoseReady: true, availableParams: [], objectSide: "left", pointerOffset: nil
+      )
+      if f.swapNeeded { swapped = true; break }
+    }
+    expect(swapped, "Pose swap executes cleanly at 0.20s edge-on once target pose is ready")
 
     print("PASS: \(checks) Agent Speed feature checks")
   }

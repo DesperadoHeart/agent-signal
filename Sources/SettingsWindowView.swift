@@ -11,6 +11,11 @@ struct SettingsWindowView: View {
   @State private var hoveredTab: SettingsTab? = nil
   @State private var sourceSearch: String = ""
   @State private var showClearHistoryConfirm = false
+  @State private var showCustomThemeEditor = false
+  @State private var editingCustomThemeName = ""
+  @State private var editingCustomIdleLabel = "待机"
+  @State private var editingCustomLevels: [String] = Array(repeating: "", count: 13)
+  @State private var editingCustomThemeID: String? = nil
   @Namespace private var sidebarTabNS
   @Environment(\.colorScheme) private var colorScheme
   @Environment(\.colorSchemeContrast) private var contrast
@@ -26,11 +31,12 @@ struct SettingsWindowView: View {
   }
 
   enum SettingsTab: String, CaseIterable, Identifiable {
-    case general, trafficLight, orbs, menuBar, sources, cost, lanAndQuota, about
+    case general, effects, trafficLight, orbs, menuBar, sources, cost, lanAndQuota, about
     var id: String { rawValue }
     var title: String {
       switch self {
       case .general: return "通用"
+      case .effects: return "特效"
       case .trafficLight: return "红绿灯"
       case .orbs: return "悬浮窗"
       case .menuBar: return "菜单栏"
@@ -43,6 +49,7 @@ struct SettingsWindowView: View {
     var icon: String {
       switch self {
       case .general: return "gearshape"
+      case .effects: return "sparkles"
       case .trafficLight: return "lightbulb.led.fill"
       case .orbs: return "circle.circle"
       case .menuBar: return "menubar.rectangle"
@@ -55,6 +62,7 @@ struct SettingsWindowView: View {
     var tint: Color {
       switch self {
       case .general: return Color(hex: "#38BDF8")
+      case .effects: return Color(hex: "#F472B6")
       case .trafficLight: return Color(hex: "#34D399")
       case .orbs: return Color(hex: "#A78BFA")
       case .menuBar: return Color(hex: "#60A5FA")
@@ -104,6 +112,7 @@ struct SettingsWindowView: View {
 
             switch selectedTab {
             case .general: generalTab
+            case .effects: effectsTab
             case .trafficLight: trafficLightTab
             case .orbs: orbsTab
             case .menuBar: menuBarTab
@@ -301,9 +310,205 @@ struct SettingsWindowView: View {
         }
       }
 
-      MacCard(padding: 16, cornerRadius: 16, tint: selectedTab.tint.opacity(0.05)) {
+      MacCard(padding: 16, cornerRadius: 16) {
+        HStack(spacing: 12) {
+          Image(systemName: "sparkles")
+            .font(.title3)
+            .foregroundStyle(SettingsTab.effects.tint)
+          VStack(alignment: .leading, spacing: 2) {
+            Text("特效、红线速度与称号主题已独立")
+              .font(.callout.weight(.medium))
+            Text("可在左侧「特效」页面调节强度、脉冲、破纪录庆祝、红线速度并一键预览特效。")
+              .font(.caption)
+              .foregroundStyle(.secondary)
+          }
+          Spacer()
+          MacGlassActionButton(title: "前往特效", systemImage: "arrow.right", role: .secondary, compact: true) {
+            selectedTab = .effects
+          }
+        }
+      }
+    }
+  }
+
+  private var effectsTab: some View {
+    let previewAccent = HeroSpeedometerBezelView.freshColor(
+      forFrac: hub.activeHeat,
+      dark: colorScheme == .dark,
+      overdrive: hub.activeOverdrive
+    )
+    return VStack(spacing: 14) {
+      // 1. Intensity, reduce-motion guard, pulses & peak celebrations
+      MacCard(padding: 16, cornerRadius: 16, tint: selectedTab.tint.opacity(0.07)) {
         VStack(alignment: .leading, spacing: 12) {
-          MacSectionHeader("红线与动效")
+          MacSectionHeader("特效强度")
+          settingRow("强度等级") {
+            MacGlassSegmentedControl(
+              options: EffectsIntensity.allCases,
+              selection: $hubSettings.effectsIntensity,
+              title: { $0.title },
+              accent: selectedTab.tint,
+              compact: true
+            )
+            .frame(width: 276)
+          }
+          Text(hubSettings.effectsIntensity.descriptionText)
+            .font(.caption)
+            .foregroundStyle(.secondary)
+
+          if reduceMotion {
+            HStack(spacing: 8) {
+              Image(systemName: "exclamationmark.triangle.fill")
+                .foregroundStyle(.orange)
+              Text("系统已开启“减弱动态效果”，特效最高为柔和。")
+                .font(.caption)
+                .foregroundStyle(.primary)
+            }
+            .padding(.horizontal, 10)
+            .padding(.vertical, 7)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background(RoundedRectangle(cornerRadius: 10, style: .continuous).fill(Color.orange.opacity(0.12)))
+            .overlay(RoundedRectangle(cornerRadius: 10, style: .continuous).stroke(Color.orange.opacity(0.35), lineWidth: 0.7))
+          }
+
+          MacGlassDivider()
+          Toggle(isOn: $hubSettings.effectsPulsesEnabled) {
+            VStack(alignment: .leading, spacing: 1.5) {
+              Text("回应完成脉冲")
+              Text("每次模型完成响应时，仪表盘与悬浮窗向外扩散一道光环脉冲。")
+                .font(.caption)
+                .foregroundStyle(.secondary)
+            }
+          }
+          MacGlassDivider()
+          Toggle(isOn: $hubSettings.effectsPeaksEnabled) {
+            VStack(alignment: .leading, spacing: 1.5) {
+              Text("破纪录庆祝")
+              Text("刷新当日峰值速度时，触发金色庆祝光晕与新纪录提示。")
+                .font(.caption)
+                .foregroundStyle(.secondary)
+            }
+          }
+        }
+      }
+
+      // 2. Full live effects preview card (sweeps Settings stage + Dashboard + Orbs simultaneously!)
+      MacCard(padding: 16, cornerRadius: 16, tint: previewAccent.opacity(0.08)) {
+        VStack(alignment: .leading, spacing: 12) {
+          MacSectionHeader("预览特效") {
+            HStack(spacing: 8) {
+              MacGlassActionButton(
+                title: "触发脉冲",
+                systemImage: "dot.radiowaves.left.and.right",
+                role: .secondary,
+                compact: true
+              ) {
+                hub.triggerResponsePulse()
+              }
+              .disabled(hubSettings.effectsIntensity == .off || !hubSettings.effectsPulsesEnabled)
+
+              MacGlassActionButton(
+                title: "模拟破纪录",
+                systemImage: "crown",
+                role: .secondary,
+                compact: true
+              ) {
+                hub.triggerPeakCelebration()
+              }
+              .disabled(hubSettings.effectsIntensity == .off || !hubSettings.effectsPeaksEnabled)
+
+              MacGlassActionButton(
+                title: hub.isPreviewingEffects ? "预览中…" : "预览特效",
+                systemImage: hub.isPreviewingEffects ? "stop.fill" : "play.fill",
+                role: hub.isPreviewingEffects ? .destructive : .prominent(selectedTab.tint),
+                compact: true
+              ) {
+                if hub.isPreviewingEffects {
+                  hub.stopEffectsPreview()
+                } else {
+                  hub.startEffectsPreview()
+                }
+              }
+              .disabled(hubSettings.effectsIntensity == .off)
+            }
+          }
+
+          HStack(spacing: 16) {
+            ZStack {
+              if hub.pulseFlash && hubSettings.effectsPulsesEnabled {
+                Circle()
+                  .stroke(previewAccent.opacity(0.75), lineWidth: 2.2)
+                  .frame(width: 112, height: 112)
+                  .allowsHitTesting(false)
+              }
+              if hub.recordFlash && hubSettings.effectsPeaksEnabled {
+                Circle()
+                  .stroke(Color(red: 1.0, green: 0.82, blue: 0.30).opacity(0.92), lineWidth: 2.8)
+                  .frame(width: 118, height: 118)
+                  .shadow(color: Color(red: 1.0, green: 0.78, blue: 0.25).opacity(0.75), radius: 10)
+                  .allowsHitTesting(false)
+              }
+              ThemeStageAnimationView(
+                themeID: hubSettings.selectedThemeID,
+                level: hub.activeTitleLevel,
+                heat: hub.activeHeat,
+                overdrive: hub.activeOverdrive,
+                accent: previewAccent,
+                intensity: hub.effectiveEffectsMultiplier(reduceMotion: reduceMotion),
+                animating: !reduceMotion && hubSettings.effectsIntensity != .off
+              )
+              .frame(width: 78, height: 78)
+              HeroSpeedometerBezelView(
+                heat: hub.activeHeat,
+                overdrive: hub.activeOverdrive,
+                accent: previewAccent,
+                animating: !reduceMotion && hubSettings.effectsIntensity != .off,
+                isActive: hub.activeAgentCount > 0 || hub.isPreviewingEffects
+              )
+              .frame(width: 116, height: 116)
+            }
+            .frame(width: 124, height: 124)
+
+            VStack(alignment: .leading, spacing: 6) {
+              HStack(spacing: 8) {
+                Text("\(SpeedNumberFormatter.formatTPS(hub.isPreviewingEffects ? hub.previewOutputTPS : hub.outputTPS)) tok/s")
+                  .font(.system(.title2, design: .rounded).weight(.bold))
+                  .monospacedDigit()
+                  .foregroundStyle(previewAccent)
+                Text(hub.activeTier.label)
+                  .font(.caption.weight(.semibold))
+                  .padding(.horizontal, 7).padding(.vertical, 2)
+                  .background(Capsule().fill(previewAccent.opacity(0.16)))
+                  .foregroundStyle(previewAccent)
+                if hub.recordFlash && hubSettings.effectsPeaksEnabled {
+                  Label("新纪录", systemImage: "crown.fill")
+                    .font(.caption2.weight(.bold))
+                    .padding(.horizontal, 7).padding(.vertical, 2)
+                    .background(Capsule().fill(Color(red: 1.0, green: 0.80, blue: 0.24).opacity(0.24)))
+                    .foregroundStyle(Color(red: 0.92, green: 0.62, blue: 0.08))
+                }
+              }
+              Text("称号：\(hub.currentTitleText)（Lv.\(hub.activeTitleLevel)）")
+                .font(.callout)
+                .foregroundStyle(.secondary)
+              Text("点击“预览特效”会同步在当前预览区、仪表盘与所有打开的悬浮窗上演练待机 → 巡航 → 加速 → 狂飙 → 极限 → 脉冲与破纪录全过程。")
+                .font(.caption)
+                .foregroundStyle(.secondary)
+                .fixedSize(horizontal: false, vertical: true)
+              if hub.isPreviewingEffects {
+                ProgressView(value: hub.previewProgress)
+                  .tint(previewAccent)
+              }
+            }
+            Spacer(minLength: 0)
+          }
+        }
+      }
+
+      // 3. Redline speeds & live 5-tier threshold breakdown
+      MacCard(padding: 16, cornerRadius: 16) {
+        VStack(alignment: .leading, spacing: 12) {
+          MacSectionHeader("红线速度")
           settingRow("输出红线速度") {
             HStack(spacing: 10) {
               Slider(value: $hubSettings.outputRedline, in: 50...2000, step: 50)
@@ -323,38 +528,167 @@ struct SettingsWindowView: View {
                 .frame(width: 82, alignment: .trailing)
             }
           }
-          MacGlassDivider()
-          settingRow("特效强度") {
-            MacGlassSegmentedControl(options: EffectsIntensity.allCases, selection: $hubSettings.effectsIntensity, title: { $0.title }, accent: selectedTab.tint, compact: true)
-              .frame(width: 270)
+          Text("达到红线时特效全开；速度称号会随红线等比例调整。")
+            .font(.caption)
+            .foregroundStyle(.secondary)
+          HStack(spacing: 8) {
+            ForEach(EffectTier.allCases, id: \.rawValue) { tier in
+              let th = tier.threshold(redline: hubSettings.outputRedline)
+              let active = hub.activeTier == tier
+              VStack(spacing: 2) {
+                Text(tier.label)
+                  .font(.caption2.weight(active ? .bold : .medium))
+                  .foregroundStyle(active ? selectedTab.tint : .primary)
+                Text(tier == .idle ? "0" : "\(SpeedNumberFormatter.formatTPS(th))")
+                  .font(.system(size: 10, design: .monospaced))
+                  .foregroundStyle(.secondary)
+              }
+              .frame(maxWidth: .infinity)
+              .padding(.vertical, 6)
+              .background(
+                RoundedRectangle(cornerRadius: 8, style: .continuous)
+                  .fill(active ? selectedTab.tint.opacity(0.14) : Color.primary.opacity(0.04))
+              )
+              .overlay(
+                RoundedRectangle(cornerRadius: 8, style: .continuous)
+                  .stroke(active ? selectedTab.tint.opacity(0.45) : Color.primary.opacity(0.08), lineWidth: 0.7)
+              )
+            }
           }
         }
       }
 
-      MacCard(padding: 16, cornerRadius: 16, tint: selectedTab.tint.opacity(0.05)) {
+      // 4. Title themes & custom theme creator/editor
+      MacCard(padding: 16, cornerRadius: 16) {
         VStack(alignment: .leading, spacing: 12) {
-          MacSectionHeader("速度称号主题与动画")
-          settingRow("内置与自定义主题") {
+          MacSectionHeader("速度称号主题与动画") {
+            HStack(spacing: 8) {
+              MacGlassActionButton(title: "新建自定义主题", systemImage: "plus", role: .secondary, compact: true) {
+                editingCustomThemeID = nil
+                editingCustomThemeName = "我的主题"
+                editingCustomIdleLabel = hubSettings.activeTheme.idleLabel
+                editingCustomLevels = hubSettings.activeTheme.levels.count == 13
+                  ? hubSettings.activeTheme.levels
+                  : Array(repeating: "", count: 13)
+                showCustomThemeEditor = true
+              }
+              if !hubSettings.activeTheme.isBuiltIn {
+                MacGlassActionButton(title: "编辑", systemImage: "pencil", role: .secondary, compact: true) {
+                  editingCustomThemeID = hubSettings.activeTheme.id
+                  editingCustomThemeName = hubSettings.activeTheme.name
+                  editingCustomIdleLabel = hubSettings.activeTheme.idleLabel
+                  editingCustomLevels = hubSettings.activeTheme.levels.count == 13
+                    ? hubSettings.activeTheme.levels
+                    : (hubSettings.activeTheme.levels + Array(repeating: "", count: max(0, 13 - hubSettings.activeTheme.levels.count)))
+                  showCustomThemeEditor = true
+                }
+                MacGlassActionButton(title: "删除", systemImage: "trash", role: .destructive, compact: true) {
+                  let idToRemove = hubSettings.activeTheme.id
+                  hubSettings.customThemes.removeAll { $0.id == idToRemove }
+                  hubSettings.selectedThemeID = "vehicles"
+                }
+              }
+            }
+          }
+          settingRow("当前主题") {
             Picker("主题", selection: $hubSettings.selectedThemeID) {
               ForEach(SpeedTitleTheme.builtInThemes) { t in Text(t.name).tag(t.id) }
               ForEach(hubSettings.customThemes) { t in Text(t.name + "（自定义）").tag(t.id) }
             }
             .labelsHidden()
-            .frame(width: 200)
+            .frame(width: 220)
           }
+          Text("悬浮窗、面板和屏幕阅读器都会使用这个主题的速度称号。")
+            .font(.caption)
+            .foregroundStyle(.secondary)
           MacGlassDivider()
           ThemeAnimationPreviewCard(
             theme: hubSettings.activeTheme,
             redline: hubSettings.outputRedline,
-            intensity: hubSettings.effectsIntensity.multiplier
+            intensity: hub.effectiveEffectsMultiplier(reduceMotion: reduceMotion)
           )
-          Text(hub.settings.activeTheme.levels.joined(separator: " → "))
+          Text(hubSettings.activeTheme.levels.joined(separator: " → "))
             .font(.caption)
             .foregroundStyle(.secondary)
             .fixedSize(horizontal: false, vertical: true)
+
+          if showCustomThemeEditor {
+            customThemeEditorPanel
+          }
         }
       }
     }
+  }
+
+  private var customThemeEditorPanel: some View {
+    VStack(alignment: .leading, spacing: 10) {
+      MacGlassDivider()
+      Text(editingCustomThemeID == nil ? "新建自定义称号主题" : "编辑自定义称号主题")
+        .font(.callout.weight(.semibold))
+      HStack(spacing: 10) {
+        TextField("主题名称", text: $editingCustomThemeName)
+          .textFieldStyle(.roundedBorder)
+        TextField("待机称号", text: $editingCustomIdleLabel)
+          .textFieldStyle(.roundedBorder)
+          .frame(width: 140)
+      }
+      LazyVGrid(columns: [GridItem(.flexible()), GridItem(.flexible()), GridItem(.flexible())], spacing: 6) {
+        ForEach(0..<13, id: \.self) { i in
+          HStack(spacing: 4) {
+            Text("L\(i + 1)")
+              .font(.caption2.monospacedDigit())
+              .foregroundStyle(.secondary)
+              .frame(width: 22, alignment: .trailing)
+            TextField("档位 \(i + 1)", text: Binding(
+              get: { i < editingCustomLevels.count ? editingCustomLevels[i] : "" },
+              set: { if i < editingCustomLevels.count { editingCustomLevels[i] = $0 } }
+            ))
+            .textFieldStyle(.roundedBorder)
+            .font(.caption)
+          }
+        }
+      }
+      HStack {
+        Spacer()
+        MacGlassActionButton(title: "取消", role: .secondary, compact: true) {
+          showCustomThemeEditor = false
+        }
+        MacGlassActionButton(title: "保存主题", systemImage: "checkmark", role: .prominent(selectedTab.tint), compact: true) {
+          let trimmedName = editingCustomThemeName.trimmingCharacters(in: .whitespacesAndNewlines)
+          let name = trimmedName.isEmpty ? "自定义主题" : trimmedName
+          let idle = editingCustomIdleLabel.trimmingCharacters(in: .whitespacesAndNewlines)
+          let safeLevels = editingCustomLevels.enumerated().map { idx, val in
+            let t = val.trimmingCharacters(in: .whitespacesAndNewlines)
+            return t.isEmpty ? "Lv.\(idx + 1)" : t
+          }
+          if let editID = editingCustomThemeID,
+             let idx = hubSettings.customThemes.firstIndex(where: { $0.id == editID }) {
+            hubSettings.customThemes[idx] = SpeedTitleTheme(
+              id: editID,
+              name: name,
+              idleLabel: idle.isEmpty ? "待机" : idle,
+              levels: safeLevels,
+              isBuiltIn: false
+            )
+            hubSettings.selectedThemeID = editID
+          } else {
+            let newID = "custom-\(UUID().uuidString.prefix(8))"
+            hubSettings.customThemes.append(SpeedTitleTheme(
+              id: newID,
+              name: name,
+              idleLabel: idle.isEmpty ? "待机" : idle,
+              levels: safeLevels,
+              isBuiltIn: false
+            ))
+            hubSettings.selectedThemeID = newID
+          }
+          showCustomThemeEditor = false
+        }
+      }
+    }
+    .padding(12)
+    .background(RoundedRectangle(cornerRadius: 12, style: .continuous).fill(Color.primary.opacity(0.04)))
+    .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous).stroke(selectedTab.tint.opacity(0.28), lineWidth: 0.8))
   }
 
   private var trafficLightTab: some View {

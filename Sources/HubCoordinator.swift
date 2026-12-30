@@ -12,6 +12,8 @@ import Combine
   @Published var selectedThemeID: String { didSet { save() } }
   @Published var customThemes: [SpeedTitleTheme] { didSet { save() } }
   @Published var effectsIntensity: EffectsIntensity { didSet { save() } }
+  @Published var effectsPulsesEnabled: Bool { didSet { save() } }
+  @Published var effectsPeaksEnabled: Bool { didSet { save() } }
   @Published var currencyCode: String { didSet { save() } }
   @Published var networkEnabled: Bool { didSet { save() } }
   @Published var autoDownloadCharacters: Bool { didSet { save() } }
@@ -48,6 +50,8 @@ import Combine
       customThemes = []
     }
     effectsIntensity = EffectsIntensity(rawValue: defaults.string(forKey: "hub.effects") ?? "") ?? .normal
+    effectsPulsesEnabled = defaults.object(forKey: "hub.effects.pulses") as? Bool ?? true
+    effectsPeaksEnabled = defaults.object(forKey: "hub.effects.peaks") as? Bool ?? true
     currencyCode = defaults.string(forKey: "hub.currency") ?? "USD"
     networkEnabled = defaults.object(forKey: "hub.networkEnabled") as? Bool ?? true
     autoDownloadCharacters = defaults.object(forKey: "hub.autoDownloadCharacters") as? Bool ?? true
@@ -112,6 +116,8 @@ import Combine
     defaults.set(selectedThemeID, forKey: "hub.themeID")
     if let data = try? JSONEncoder().encode(customThemes) { defaults.set(data, forKey: "hub.customThemes") }
     defaults.set(effectsIntensity.rawValue, forKey: "hub.effects")
+    defaults.set(effectsPulsesEnabled, forKey: "hub.effects.pulses")
+    defaults.set(effectsPeaksEnabled, forKey: "hub.effects.peaks")
     defaults.set(currencyCode, forKey: "hub.currency")
     defaults.set(networkEnabled, forKey: "hub.networkEnabled")
     defaults.set(autoDownloadCharacters, forKey: "hub.autoDownloadCharacters")
@@ -174,6 +180,19 @@ import Combine
   @Published private(set) var todayRequests: Int = 0
   @Published private(set) var dailyPeakTPS: Double = 0
   @Published private(set) var recordFlash: Bool = false
+  @Published private(set) var pulseFlash: Bool = false
+  @Published private(set) var isPreviewingEffects: Bool = false
+  @Published private(set) var previewProgress: Double = 0
+  @Published private(set) var previewOutputTPS: Double = 0
+  @Published private(set) var previewHeat: Double = 0
+  @Published private(set) var previewOverdrive: Double = 0
+  @Published private(set) var previewTier: EffectTier = .idle
+  @Published private(set) var previewTitleLevel: Int = 0
+  private var previewTimer: Timer? = nil
+  private var previewStartedAt: Date? = nil
+  private var previewDidPulse = false
+  private var previewDidPeak = false
+  private var hasBaselineRequests = false
   @Published private(set) var activeAgentCount: Int = 0
   @Published private(set) var estimatedShare: Double = 0
   @Published private(set) var agents: [AgentLiveSnapshot] = []
@@ -420,17 +439,20 @@ import Combine
     history1m = out.overallHistory1m
     overallPerfScore = out.overallPerfScore
     dailyPeakTPS = out.dailyPeakTPS
-    if out.didBeatDailyRecord {
-      recordFlash = true
-      DispatchQueue.main.asyncAfter(deadline: .now() + 2.5) { [weak self] in
-        self?.recordFlash = false
-      }
+    if out.didBeatDailyRecord && settings.effectsPeaksEnabled {
+      triggerPeakCelebration()
     }
+
+    let nextRequests = out.sourceSummaries.reduce(0) { $0 + $1.todayRequests }
+    if hasBaselineRequests && nextRequests > todayRequests && settings.effectsPulsesEnabled {
+      triggerResponsePulse()
+    }
+    hasBaselineRequests = true
 
     todayCostUSD = out.sourceSummaries.reduce(0.0) { $0 + $1.todayCostUSD }
     todayTokens = out.sourceSummaries.reduce(0) { $0 + $1.todayTotalTokens }
     todayOutputTokens = out.sourceSummaries.reduce(0) { $0 + $1.todayOutputTokens }
-    todayRequests = out.sourceSummaries.reduce(0) { $0 + $1.todayRequests }
+    todayRequests = nextRequests
 
     if !out.agents.isEmpty && now.timeIntervalSince(lastPerfPersist) >= 30 {
       lastPerfPersist = now
@@ -487,6 +509,13 @@ import Combine
   }
 
   func metricValue(for metric: OrbMetricKind, orb: OrbConfig? = nil) -> Double {
+    if isPreviewingEffects {
+      switch metric {
+      case .outputSpeed: return previewOutputTPS
+      case .totalThroughput: return previewOutputTPS * 1_100
+      case .costPerSec: return previewOutputTPS * 0.00045
+      }
+    }
     guard let orb, !orb.sources.isEmpty else {
       switch metric {
       case .outputSpeed: return outputTPS
@@ -563,8 +592,103 @@ import Combine
     currency.format(usd: usd, code: settings.currencyCode, perSecond: perSecond)
   }
 
+  var activeHeat: Double { isPreviewingEffects ? previewHeat : smoothHeat }
+  var activeOverdrive: Double { isPreviewingEffects ? previewOverdrive : smoothOverdrive }
+  var activeTier: EffectTier { isPreviewingEffects ? previewTier : effectTier }
+  var activeTitleLevel: Int { isPreviewingEffects ? previewTitleLevel : titleLevel }
+
+  func effectiveEffectsMultiplier(reduceMotion: Bool) -> Double {
+    settings.effectsIntensity.effectiveMultiplier(reduceMotion: reduceMotion)
+  }
+
+  func triggerResponsePulse() {
+    guard settings.effectsIntensity != .off else { return }
+    pulseFlash = false
+    DispatchQueue.main.async { [weak self] in
+      self?.pulseFlash = true
+    }
+    DispatchQueue.main.asyncAfter(deadline: .now() + 1.15) { [weak self] in
+      self?.pulseFlash = false
+    }
+  }
+
+  func triggerPeakCelebration() {
+    guard settings.effectsIntensity != .off else { return }
+    recordFlash = false
+    DispatchQueue.main.async { [weak self] in
+      self?.recordFlash = true
+    }
+    DispatchQueue.main.asyncAfter(deadline: .now() + 2.6) { [weak self] in
+      self?.recordFlash = false
+    }
+  }
+
+  func startEffectsPreview() {
+    stopEffectsPreview()
+    isPreviewingEffects = true
+    previewProgress = 0
+    previewStartedAt = Date()
+    previewDidPulse = false
+    previewDidPeak = false
+    let duration = 9.0
+    let timer = Timer(timeInterval: 1.0 / 30.0, repeats: true) { [weak self] _ in
+      Task { @MainActor [weak self] in
+        guard let self = self, let start = self.previewStartedAt else { return }
+        let elapsed = Date().timeIntervalSince(start)
+        let p = min(1.0, elapsed / duration)
+        self.previewProgress = p
+        let redline = self.settings.currentRedline(for: .outputSpeed)
+        // Smooth sweep: idle -> cruise -> boost -> overdrive -> redline -> settle back
+        let mult: Double
+        if p < 0.14 {
+          mult = (p / 0.14) * 0.12
+        } else if p < 0.72 {
+          let k = (p - 0.14) / 0.58
+          mult = 0.12 + k * 1.18
+        } else if p < 0.86 {
+          mult = 1.30 - ((p - 0.72) / 0.14) * 0.45
+        } else {
+          mult = 0.85 * (1.0 - (p - 0.86) / 0.14)
+        }
+        let tps = max(0, redline * mult)
+        self.previewOutputTPS = tps
+        self.previewHeat = SpeedHeatSpring.rawHeat(value: tps, redline: redline)
+        self.previewOverdrive = SpeedHeatSpring.rawOverdrive(value: tps, redline: redline)
+        self.previewTier = EffectTierTracker().evaluate(value: tps, redline: redline)
+        self.previewTitleLevel = tps < 0.5 ? 0 : min(13, max(1, Int((mult * 10.5).rounded())))
+
+        if p >= 0.52 && !self.previewDidPulse && self.settings.effectsPulsesEnabled {
+          self.previewDidPulse = true
+          self.triggerResponsePulse()
+        }
+        if p >= 0.70 && !self.previewDidPeak && self.settings.effectsPeaksEnabled {
+          self.previewDidPeak = true
+          self.triggerPeakCelebration()
+        }
+        if p >= 1.0 {
+          self.stopEffectsPreview()
+        }
+      }
+    }
+    RunLoop.main.add(timer, forMode: .common)
+    previewTimer = timer
+  }
+
+  func stopEffectsPreview() {
+    previewTimer?.invalidate()
+    previewTimer = nil
+    previewStartedAt = nil
+    isPreviewingEffects = false
+    previewProgress = 0
+    previewOutputTPS = 0
+    previewHeat = 0
+    previewOverdrive = 0
+    previewTier = .idle
+    previewTitleLevel = 0
+  }
+
   var currentTitleText: String {
-    settings.activeTheme.label(for: titleLevel)
+    settings.activeTheme.label(for: activeTitleLevel)
   }
 
   func addOrb(style: OrbStyleKind = .led) {

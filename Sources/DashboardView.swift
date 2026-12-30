@@ -146,25 +146,41 @@ struct DashboardView: View {
       HStack(spacing: 16) {
         ZStack {
           Circle()
-            .fill(RadialGradient(colors: [accent.opacity(hub.smoothHeat > 0.1 ? 0.18 : 0.08), .clear], center: .center, startRadius: 6, endRadius: 58))
+            .fill(RadialGradient(colors: [accent.opacity(hub.activeHeat > 0.1 ? 0.18 : 0.08), .clear], center: .center, startRadius: 6, endRadius: 58))
             .blur(radius: CGFloat(14 * settings.blurStrength))
             .allowsHitTesting(false)
+          if hub.pulseFlash && settings.effectsPulsesEnabled {
+            Circle()
+              .stroke(accent.opacity(0.65), lineWidth: 2.0)
+              .frame(width: 112, height: 112)
+              .scaleEffect(1.16)
+              .opacity(0.0)
+              .animation(.easeOut(duration: 0.95), value: hub.pulseFlash)
+              .allowsHitTesting(false)
+          }
+          if hub.recordFlash && settings.effectsPeaksEnabled {
+            Circle()
+              .stroke(Color(red: 1.0, green: 0.82, blue: 0.30).opacity(0.85), lineWidth: 2.5)
+              .frame(width: 118, height: 118)
+              .shadow(color: Color(red: 1.0, green: 0.78, blue: 0.25).opacity(0.75), radius: 10)
+              .allowsHitTesting(false)
+          }
           ThemeStageAnimationView(
             themeID: settings.selectedThemeID,
-            level: hub.titleLevel,
-            heat: hub.smoothHeat,
-            overdrive: hub.smoothOverdrive,
+            level: hub.activeTitleLevel,
+            heat: hub.activeHeat,
+            overdrive: hub.activeOverdrive,
             accent: accent,
-            intensity: settings.effectsIntensity.multiplier,
+            intensity: hub.effectiveEffectsMultiplier(reduceMotion: reduceMotion),
             animating: !reduceMotion && settings.effectsIntensity != .off
           )
           .frame(width: 78, height: 78)
           HeroSpeedometerBezelView(
-            heat: hub.smoothHeat,
-            overdrive: hub.smoothOverdrive,
+            heat: hub.activeHeat,
+            overdrive: hub.activeOverdrive,
             accent: accent,
             animating: !reduceMotion && settings.effectsIntensity != .off,
-            isActive: hub.activeAgentCount > 0
+            isActive: hub.activeAgentCount > 0 || hub.isPreviewingEffects
           )
           .frame(width: 116, height: 116)
         }
