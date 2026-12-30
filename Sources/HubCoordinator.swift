@@ -14,6 +14,7 @@ import Combine
   @Published var effectsIntensity: EffectsIntensity { didSet { save() } }
   @Published var currencyCode: String { didSet { save() } }
   @Published var networkEnabled: Bool { didSet { save() } }
+  @Published var autoDownloadCharacters: Bool { didSet { save() } }
 
   @Published var enabledSources: Set<String> { didSet { save() } }
   @Published var subscriptionExcludedSources: Set<String> { didSet { save() } }
@@ -49,6 +50,7 @@ import Combine
     effectsIntensity = EffectsIntensity(rawValue: defaults.string(forKey: "hub.effects") ?? "") ?? .normal
     currencyCode = defaults.string(forKey: "hub.currency") ?? "USD"
     networkEnabled = defaults.object(forKey: "hub.networkEnabled") as? Bool ?? true
+    autoDownloadCharacters = defaults.object(forKey: "hub.autoDownloadCharacters") as? Bool ?? true
 
     if let saved = defaults.array(forKey: "hub.enabledSources") as? [String] {
       enabledSources = Set(saved)
@@ -112,6 +114,7 @@ import Combine
     defaults.set(effectsIntensity.rawValue, forKey: "hub.effects")
     defaults.set(currencyCode, forKey: "hub.currency")
     defaults.set(networkEnabled, forKey: "hub.networkEnabled")
+    defaults.set(autoDownloadCharacters, forKey: "hub.autoDownloadCharacters")
     defaults.set(Array(enabledSources), forKey: "hub.enabledSources")
     defaults.set(Array(subscriptionExcludedSources), forKey: "hub.subExcluded")
     defaults.set(customSourceFolders, forKey: "hub.customFolders")
@@ -130,6 +133,8 @@ import Combine
   var settings = HubSettings()
   let pricing = PricingCatalog.shared
   let currency = CurrencyCatalog.shared
+  let characterStore = CharacterPackStore.shared
+  let updater = AppUpdater.shared
   let historyStore = HistoryStore()
   let quotaMonitor = QuotaMonitor()
   let lanServer = LanFeedServer()
@@ -510,9 +515,48 @@ import Combine
   func orbFastestVendor(orb: OrbConfig) -> String {
     if let pinned = orb.pinnedVendor, !pinned.isEmpty { return pinned }
     if let top = agents.first(where: { orb.includes(source: $0.source) }) {
+      if let m = top.model, let familyVendor = CharacterPackConstants.vendor(forModelFamily: m) {
+        return familyVendor
+      }
       return pricing.vendor(for: top.model, fallbackSource: top.source)
     }
-    return "openai"
+    return "anthropic"
+  }
+
+  func orbCharacterPack(orb: OrbConfig) -> InstalledCharacterPack? {
+    if let pinnedID = orb.pinnedCharacterID, !pinnedID.isEmpty,
+       let exact = characterStore.installedPacks[pinnedID] {
+      return exact
+    }
+    let livePool = agents.filter { orb.includes(source: $0.source) && ($0.outputTPS ?? 0) > 0 }
+    if !livePool.isEmpty {
+      var byVendor: [String: Double] = [:]
+      for agent in livePool {
+        let vendor = agent.model.flatMap(CharacterPackConstants.vendor(forModelFamily:))
+          ?? pricing.vendor(for: agent.model, fallbackSource: agent.source)
+        byVendor[vendor, default: 0] += (agent.outputTPS ?? 0)
+      }
+      for (vendor, _) in byVendor.sorted(by: { $0.value > $1.value }) {
+        if let pack = characterStore.installedPack(forVendor: vendor) {
+          return pack
+        }
+      }
+    }
+    if let pinnedVendor = orb.pinnedVendor, !pinnedVendor.isEmpty,
+       let pack = characterStore.installedPack(forVendor: pinnedVendor) {
+      return pack
+    }
+    return characterStore.installedList.first
+  }
+
+  func triggerCharacterAutoDownloadIfNeeded() {
+    guard settings.networkEnabled, settings.autoDownloadCharacters else { return }
+    let hasCharacterOrb = settings.orbs.contains { $0.style == .character }
+    guard hasCharacterOrb else { return }
+    let preferred = settings.orbs
+      .filter { $0.style == .character }
+      .map { orbFastestVendor(orb: $0) }
+    characterStore.startAutoDownloadIfNeeded(preferredVendors: preferred, networkEnabled: settings.networkEnabled)
   }
 
   func formatMoney(usd: Double, perSecond: Bool = false) -> String {

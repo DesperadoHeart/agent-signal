@@ -592,6 +592,17 @@ enum OrbStyleKind: String, CaseIterable, Codable, Identifiable, Sendable {
     case .character: return "伴侣角色"
     }
   }
+
+  var descriptionText: String {
+    switch self {
+    case .led: return "36 颗 LED 随速度依次点亮，经典仪表样式。"
+    case .needle: return "赛车转速表：指针扫进红区，全速时顶住限位。"
+    case .liquid: return "发光液体随速度上涨翻腾，到红线时沸腾。"
+    case .reactor: return "反向旋转的能量环越转越快，红线时迸出电弧。"
+    case .minimal: return "只有数字、细圆环和称号；最安静，缩小也清楚。"
+    case .character: return "AI 娘站在桌面上随速度舞动，速度、性能、网速和费用浮在她身旁；角色跟着最快的模型更换。"
+    }
+  }
 }
 
 enum OrbMetricKind: String, CaseIterable, Codable, Identifiable, Sendable {
@@ -616,13 +627,23 @@ enum OrbMetricKind: String, CaseIterable, Codable, Identifiable, Sendable {
 }
 
 struct OrbConfig: Codable, Identifiable, Equatable, Sendable {
+  static let minSize: Double = 96
+  static let maxSize: Double = 320
+  static let defaultSize: Double = 168
+  static let sizePresets: [(title: String, value: Double)] = [
+    ("小", 128),
+    ("默认", 168),
+    ("大", 216),
+    ("超大", 264)
+  ]
+
   var id: UUID = UUID()
   var name: String = "全部来源"
   var style: OrbStyleKind = .led
   var metric: OrbMetricKind = .outputSpeed
   /// Empty set means all enabled sources.
   var sources: Set<String> = []
-  var size: Double = 168
+  var size: Double = OrbConfig.defaultSize
   var showNameplate: Bool = true
   var showPerfChip: Bool = true
   var showTrafficChip: Bool = false
@@ -631,8 +652,14 @@ struct OrbConfig: Codable, Identifiable, Equatable, Sendable {
   var pinned: Bool = true
   var allSpaces: Bool = true
   var pinnedVendor: String? = nil
+  var pinnedCharacterID: String? = nil
   var originX: Double? = nil
   var originY: Double? = nil
+
+  var clampedSize: Double {
+    guard size.isFinite else { return Self.defaultSize }
+    return min(Self.maxSize, max(Self.minSize, size))
+  }
 
   func includes(source: AgentSource) -> Bool {
     sources.isEmpty || sources.contains(source.rawValue)

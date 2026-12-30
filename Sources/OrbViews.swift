@@ -40,10 +40,11 @@ import Combine
   }
 
   private func panelSize(for cfg: OrbConfig) -> NSSize {
+    let s = cfg.clampedSize
     if cfg.style == .character {
-      return NSSize(width: cfg.size * 2.35 + 24, height: cfg.size * 1.35 + 24)
+      return NSSize(width: s * 2.45 + 32, height: s * 1.35 + 28)
     }
-    return NSSize(width: cfg.size + 78, height: cfg.size + (cfg.showNameplate ? 100 : 78))
+    return NSSize(width: s + 78, height: s + (cfg.showNameplate ? 100 : 78))
   }
 
   private func makePanel(for cfg: OrbConfig) -> NSPanel {
@@ -83,7 +84,11 @@ import Combine
     let size = panelSize(for: cfg)
     if abs(panel.frame.width - size.width) > 1 || abs(panel.frame.height - size.height) > 1 {
       var frame = panel.frame
+      let midX = frame.midX
+      let midY = frame.midY
       frame.size = size
+      frame.origin.x = midX - size.width / 2
+      frame.origin.y = midY - size.height / 2
       panel.setFrame(frame, display: true)
     }
   }
@@ -128,6 +133,7 @@ final class OrbDraggablePanel: NSPanel {
 struct OrbHostView: View {
   @ObservedObject var hub: HubCoordinator
   @ObservedObject var settings: HubSettings
+  @ObservedObject var characterStore: CharacterPackStore
   let orbID: UUID
   @Environment(\.accessibilityReduceMotion) private var reduceMotion
   @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
@@ -145,6 +151,7 @@ struct OrbHostView: View {
   init(hub: HubCoordinator, orbID: UUID) {
     self.hub = hub
     self.settings = hub.settings
+    self.characterStore = hub.characterStore
     self.orbID = orbID
   }
 
@@ -259,7 +266,7 @@ struct OrbHostView: View {
           EmptyView()
         }
       }
-      .frame(width: config.size, height: config.size)
+      .frame(width: config.clampedSize, height: config.clampedSize)
       .background {
         ZStack {
           if !reduceTransparency {
@@ -319,10 +326,24 @@ struct OrbHostView: View {
     .padding(8)
   }
 
+  private var activeBand: String {
+    let tier = EffectTierTracker().evaluate(value: liveVal, redline: settings.currentRedline(for: config.metric))
+    switch tier {
+    case .idle: return "idle"
+    case .cruise: return "cruise"
+    case .boost: return "boost"
+    case .overdrive: return "overdrive"
+    case .redline: return "redline"
+    }
+  }
+
   private var characterOrbLayout: some View {
-    let vendor = hub.orbFastestVendor(orb: config)
-    let vendorColor = vendorAccent(vendor)
-    return HStack(spacing: 8) {
+    let installedPack = hub.orbCharacterPack(orb: config)
+    let vendor = installedPack?.manifest.vendors.first ?? hub.orbFastestVendor(orb: config)
+    let vendorColor = installedPack?.manifest.accentColor ?? vendorAccent(vendor)
+    let orbScale = max(0.65, min(1.85, config.clampedSize / OrbConfig.defaultSize))
+    let sideWidth = max(76, 108 * orbScale)
+    return HStack(spacing: 8 * orbScale) {
       // Left floating info cards (balanced so they never cover the companion)
       VStack(alignment: .trailing, spacing: 5) {
         if config.showPerfChip, let perf = hub.orbPerfScore(orb: config)?.formattedScore {
@@ -335,69 +356,101 @@ struct OrbHostView: View {
           floatingCard("↓", SpeedNumberFormatter.formatBytesPerSec(hub.traffic.rxBytesPerSec), .cyan)
         }
       }
-      .frame(width: 108, alignment: .trailing)
+      .frame(width: sideWidth, alignment: .trailing)
 
-      // Center animated companion with living idle (12fps) / active (24fps) orbiting particles + theme stage
-      TimelineView(.animation(minimumInterval: isActive ? 1.0 / 24.0 : 1.0 / 12.0, paused: !animating)) { timeline in
-        let t = timeline.date.timeIntervalSinceReferenceDate
-        let bounce = animating ? sin(t * (isActive ? (2.8 + heat * 5.0) : 1.6)) * (isActive ? (2.5 + heat * 5.0) : 2.2) : 0
-        ZStack {
-          Circle()
-            .fill(RadialGradient(colors: [vendorColor.opacity(isActive ? 0.38 : 0.22), .clear], center: .center, startRadius: 8, endRadius: config.size * 0.48))
+      // Center rigged AI companion standing on glowing speed ring (falls back cleanly when not yet downloaded).
+      ZStack(alignment: .bottom) {
+        if let pack = installedPack {
+          // Subtle glowing speed ring at feet
+          Ellipse()
+            .fill(RadialGradient(colors: [vendorColor.opacity(isActive ? 0.34 : 0.16), .clear], center: .center, startRadius: 4, endRadius: config.clampedSize * 0.42))
+            .frame(width: config.clampedSize * 0.72, height: config.clampedSize * 0.18)
+            .offset(y: -4 * orbScale)
             .allowsHitTesting(false)
-          if animating {
-            Canvas { ctx, size in
-              let pCount = isActive ? 10 : 6
-              let speed = isActive ? (0.8 + heat * 1.6) : 0.35
-              for i in 0..<pCount {
-                let angle = t * speed + Double(i) * (2.0 * .pi / Double(pCount))
-                let rx = size.width * 0.37 + CGFloat(sin(t * 1.8 + Double(i)) * 4)
-                let px = size.width / 2 + cos(angle) * rx
-                let py = size.height / 2 + sin(angle * 1.15) * (size.height * 0.34)
-                let rDot = CGFloat(isActive ? 2.6 : 1.9)
-                ctx.fill(Path(ellipseIn: CGRect(x: px - rDot, y: py - rDot, width: rDot * 2, height: rDot * 2)),
-                  with: .color(vendorColor.opacity(isActive ? 0.8 : 0.48)))
-              }
-            }
-            .drawingGroup(opaque: false)
+          Ellipse()
+            .stroke(
+              AngularGradient(
+                colors: [vendorColor.opacity(0.22), accent.opacity(isActive ? 0.92 : 0.45), vendorColor.opacity(0.22)],
+                center: .center
+              ),
+              lineWidth: isActive ? 2.6 : 1.5
+            )
+            .frame(width: config.clampedSize * 0.62, height: config.clampedSize * 0.12)
+            .offset(y: -5 * orbScale)
             .allowsHitTesting(false)
+
+          CharacterRigView(
+            pack: pack,
+            heat: heat,
+            overdrive: overdrive,
+            isActive: isActive,
+            animating: animating,
+            band: activeBand
+          )
+          .frame(width: config.clampedSize * 0.88, height: config.clampedSize * 1.02)
+          .allowsHitTesting(false)
+
+          if config.showNameplate {
+            Text(pack.manifest.displayName)
+              .font(.system(size: max(8.5, 9.5 * orbScale), weight: .bold))
+              .foregroundStyle(isDark ? Color.white.opacity(0.95) : Color(white: 0.12))
+              .padding(.horizontal, 7)
+              .padding(.vertical, 2)
+              .background { orbPillFill(tint: vendorColor, cornerRadius: 9) }
+              .overlay { orbPillStroke(tint: vendorColor, cornerRadius: 9) }
+              .offset(y: 4)
+              .allowsHitTesting(false)
           }
-          VStack(spacing: 4) {
-            ThemeStageAnimationView(
-              themeID: settings.selectedThemeID,
-              level: hub.titleLevel,
-              heat: heat,
-              overdrive: overdrive,
-              accent: vendorColor,
-              intensity: settings.effectsIntensity.multiplier,
-              animating: animating
-            )
-            .frame(width: config.size * 0.62, height: config.size * 0.62)
-            .overlay(
-              Circle()
-                .stroke(vendorColor.opacity(isActive ? 0.65 : 0.38), lineWidth: 1.3)
-            )
-            .shadow(color: vendorColor.opacity(isActive ? 0.72 : 0.38), radius: 10)
-            .offset(y: bounce * 0.55)
-            Text(vendor.uppercased())
-              .font(.system(size: 9, weight: .bold, design: .monospaced))
+        } else {
+          // Empty state prompt before first pack download
+          VStack(spacing: 6) {
+            Image(systemName: "sparkles")
+              .font(.system(size: 18 * orbScale, weight: .semibold))
+              .foregroundStyle(vendorColor)
+            Text("暂无伴侣角色")
+              .font(.system(size: max(9, 10.5 * orbScale), weight: .semibold))
               .foregroundStyle(isDark ? Color.white.opacity(0.92) : Color(white: 0.14))
-              .padding(.horizontal, 6).padding(.vertical, 2)
-              .background(Capsule().fill(isDark ? Color.black.opacity(0.68) : Color(white: 0.96).opacity(0.92)))
-              .overlay(Capsule().stroke(isDark ? Color.white.opacity(0.16) : Color.black.opacity(0.12), lineWidth: 0.7))
+            Button {
+              hub.triggerCharacterAutoDownloadIfNeeded()
+              if let claude = characterStore.catalog.first(where: { $0.id == "claude" }) {
+                characterStore.download(entry: claude, networkEnabled: settings.networkEnabled)
+              } else {
+                Task {
+                  await characterStore.refreshCatalog(force: true, networkEnabled: settings.networkEnabled)
+                  if let claude = characterStore.catalog.first(where: { $0.id == "claude" }) {
+                    characterStore.download(entry: claude, networkEnabled: settings.networkEnabled)
+                  }
+                }
+              }
+            } label: {
+              Text(characterStore.autoStatus != nil ? "下载中…" : "下载 Claude 娘")
+                .font(.system(size: max(8.5, 9.5 * orbScale), weight: .semibold))
+                .foregroundStyle(.white)
+                .padding(.horizontal, 9)
+                .padding(.vertical, 3.5)
+                .background(Capsule().fill(vendorColor))
+            }
+            .buttonStyle(.plain)
           }
+          .padding(10)
+          .frame(width: config.clampedSize * 0.82, height: config.clampedSize * 0.86)
+          .background { orbPillFill(tint: vendorColor, cornerRadius: 16) }
+          .overlay { orbPillStroke(tint: vendorColor, cornerRadius: 16) }
         }
-        .frame(width: config.size * 0.75, height: config.size)
       }
+      .frame(width: config.clampedSize * 0.88, height: config.clampedSize * 1.02)
 
       // Right speed card
       VStack(alignment: .leading, spacing: 5) {
         floatingCard(config.metric.unitLabel, valueText, accent)
         floatingCard("称号", hub.currentTitleText, accent)
       }
-      .frame(width: 108, alignment: .leading)
+      .frame(width: sideWidth, alignment: .leading)
     }
     .padding(8)
+    .onAppear {
+      hub.triggerCharacterAutoDownloadIfNeeded()
+    }
   }
 
   private func floatingCard(_ label: String, _ value: String, _ color: Color) -> some View {
@@ -499,12 +552,52 @@ struct OrbHostView: View {
         Button(m.title) { update { $0.metric = m } }
       }
     }
+    Menu("大小") {
+      ForEach(OrbConfig.sizePresets, id: \.value) { preset in
+        Button {
+          update { $0.size = preset.value }
+        } label: {
+          if abs(config.clampedSize - preset.value) < 2 {
+            Label("\(preset.title) (\(Int(preset.value)) px)", systemImage: "checkmark")
+          } else {
+            Text("\(preset.title) (\(Int(preset.value)) px)")
+          }
+        }
+      }
+    }
     Menu("来源筛选") {
       Button("全部来源") { update { $0.sources = []; $0.name = "全部来源" } }
       Divider()
       ForEach(AgentSource.allCases) { s in
         Button(s.displayName) {
           update { $0.sources = [s.rawValue]; $0.name = s.displayName }
+        }
+      }
+    }
+    if config.style == .character {
+      Menu("伴侣角色") {
+        Button {
+          update { $0.pinnedCharacterID = nil }
+        } label: {
+          if (config.pinnedCharacterID ?? "").isEmpty {
+            Label("自动（跟随最快模型）", systemImage: "checkmark")
+          } else {
+            Text("自动（跟随最快模型）")
+          }
+        }
+        if !characterStore.installedList.isEmpty {
+          Divider()
+          ForEach(characterStore.installedList) { pack in
+            Button {
+              update { $0.pinnedCharacterID = pack.id }
+            } label: {
+              if config.pinnedCharacterID == pack.id {
+                Label(pack.manifest.displayName, systemImage: "checkmark")
+              } else {
+                Text(pack.manifest.displayName)
+              }
+            }
+          }
         }
       }
     }
@@ -608,23 +701,24 @@ struct LedGaugeOrbView: View {
           }
           .drawingGroup(opaque: false)
           .allowsHitTesting(false)
-          VStack(spacing: 2) {
+          let labelScale = max(0.58, min(1.85, s / 168.0))
+          VStack(spacing: 2 * labelScale) {
             Text(valueText)
-              .font(.system(size: 30, weight: .bold, design: .rounded))
+              .font(.system(size: 30 * labelScale, weight: .bold, design: .rounded))
               .monospacedDigit()
               .foregroundStyle(dark ? Color.white : Color(white: 0.10))
               .shadow(color: dark ? .black.opacity(0.75) : .white.opacity(0.85), radius: 3.5, y: 0.5)
               .lineLimit(1).minimumScaleFactor(0.6)
             Text(unitText)
-              .font(.system(size: 9.5, weight: .medium, design: .monospaced))
+              .font(.system(size: 9.5 * labelScale, weight: .medium, design: .monospaced))
               .foregroundStyle(dark ? Color.white.opacity(0.8) : Color(white: 0.34))
               .shadow(color: dark ? .black.opacity(0.65) : .white.opacity(0.8), radius: 2.5)
             Text(titleText)
-              .font(.system(size: 10.5, weight: .semibold))
+              .font(.system(size: 10.5 * labelScale, weight: .semibold))
               .foregroundStyle(freshAccent)
               .shadow(color: dark ? .black.opacity(0.65) : .white.opacity(0.7), radius: 2)
           }
-          .padding(.horizontal, 18)
+          .padding(.horizontal, 18 * labelScale)
         }
         .frame(width: geo.size.width, height: geo.size.height)
       }
@@ -885,18 +979,19 @@ struct NeedleTachOrbView: View {
           }
           .drawingGroup(opaque: false)
           .allowsHitTesting(false)
-          VStack(spacing: 1) {
+          let labelScale = max(0.58, min(1.85, orbDim / 168.0))
+          VStack(spacing: 1 * labelScale) {
             Spacer()
             Text(valueText)
-              .font(.system(size: 20, weight: .bold, design: .monospaced))
+              .font(.system(size: 20 * labelScale, weight: .bold, design: .monospaced))
               .foregroundStyle(dark ? Color.white : Color(white: 0.10))
               .shadow(color: dark ? .black.opacity(0.75) : .white.opacity(0.85), radius: 2.5)
             Text(unitText)
-              .font(.system(size: 8.5, design: .monospaced))
+              .font(.system(size: 8.5 * labelScale, design: .monospaced))
               .foregroundStyle(dark ? Color.white.opacity(0.8) : Color(white: 0.34))
               .shadow(color: dark ? .black.opacity(0.65) : .white.opacity(0.8), radius: 2)
           }
-          .padding(.bottom, 22)
+          .padding(.bottom, 22 * labelScale)
         }
         .frame(width: geo.size.width, height: geo.size.height)
       }
@@ -992,9 +1087,10 @@ struct LiquidEnergyOrbView: View {
           .drawingGroup(opaque: false)
           .allowsHitTesting(false)
           Circle().stroke(dark ? Color.white.opacity(0.25) : Color.black.opacity(0.10), lineWidth: 1.5).allowsHitTesting(false)
-          VStack(spacing: 2) {
-            Text(valueText).font(.system(size: 28, weight: .bold, design: .rounded)).foregroundStyle(dark ? Color.white : Color(white: 0.10)).shadow(color: dark ? .black.opacity(0.72) : .white.opacity(0.85), radius: 3.5)
-            Text(unitText).font(.system(size: 9.5, design: .monospaced)).foregroundStyle(dark ? Color.white.opacity(0.9) : Color(white: 0.28)).shadow(color: dark ? .black.opacity(0.65) : .white.opacity(0.85), radius: 2.5)
+          let labelScale = max(0.58, min(1.85, orbDim / 168.0))
+          VStack(spacing: 2 * labelScale) {
+            Text(valueText).font(.system(size: 28 * labelScale, weight: .bold, design: .rounded)).foregroundStyle(dark ? Color.white : Color(white: 0.10)).shadow(color: dark ? .black.opacity(0.72) : .white.opacity(0.85), radius: 3.5)
+            Text(unitText).font(.system(size: 9.5 * labelScale, design: .monospaced)).foregroundStyle(dark ? Color.white.opacity(0.9) : Color(white: 0.28)).shadow(color: dark ? .black.opacity(0.65) : .white.opacity(0.85), radius: 2.5)
           }
         }
         .frame(width: geo.size.width, height: geo.size.height)
@@ -1081,9 +1177,10 @@ struct ReactorOrbView: View {
           }
           .drawingGroup(opaque: false)
           .allowsHitTesting(false)
-          VStack(spacing: 1) {
-            Text(valueText).font(.system(size: 26, weight: .bold, design: .monospaced)).foregroundStyle(dark ? Color.white : Color(white: 0.10)).shadow(color: dark ? .black.opacity(0.75) : .white.opacity(0.85), radius: 3)
-            Text(unitText).font(.system(size: 9, design: .monospaced)).foregroundStyle(freshAccent).shadow(color: dark ? .black.opacity(0.65) : .white.opacity(0.75), radius: 2)
+          let labelScale = max(0.58, min(1.85, orbDim / 168.0))
+          VStack(spacing: 1 * labelScale) {
+            Text(valueText).font(.system(size: 26 * labelScale, weight: .bold, design: .monospaced)).foregroundStyle(dark ? Color.white : Color(white: 0.10)).shadow(color: dark ? .black.opacity(0.75) : .white.opacity(0.85), radius: 3)
+            Text(unitText).font(.system(size: 9 * labelScale, design: .monospaced)).foregroundStyle(freshAccent).shadow(color: dark ? .black.opacity(0.65) : .white.opacity(0.75), radius: 2)
           }
         }
         .frame(width: geo.size.width, height: geo.size.height)
@@ -1148,13 +1245,225 @@ struct MinimalRingOrbView: View {
           }
           .drawingGroup(opaque: false)
           .allowsHitTesting(false)
-          VStack(spacing: 2) {
-            Text(valueText).font(.system(size: 28, weight: .semibold, design: .rounded)).monospacedDigit().foregroundStyle(dark ? Color.white : Color(white: 0.10)).shadow(color: dark ? .black.opacity(0.75) : .white.opacity(0.85), radius: 3)
-            Text(unitText).font(.system(size: 9, design: .monospaced)).foregroundStyle(dark ? Color.white.opacity(0.82) : Color(white: 0.34)).shadow(color: dark ? .black.opacity(0.65) : .white.opacity(0.8), radius: 2)
+          let labelScale = max(0.58, min(1.85, orbDim / 168.0))
+          VStack(spacing: 2 * labelScale) {
+            Text(valueText).font(.system(size: 28 * labelScale, weight: .semibold, design: .rounded)).monospacedDigit().foregroundStyle(dark ? Color.white : Color(white: 0.10)).shadow(color: dark ? .black.opacity(0.75) : .white.opacity(0.85), radius: 3)
+            Text(unitText).font(.system(size: 9 * labelScale, design: .monospaced)).foregroundStyle(dark ? Color.white.opacity(0.82) : Color(white: 0.34)).shadow(color: dark ? .black.opacity(0.65) : .white.opacity(0.8), radius: 2)
           }
         }
         .frame(width: geo.size.width, height: geo.size.height)
       }
     }
+  }
+}
+
+/// Reusable preview rendering any `OrbStyleKind` with sample telemetry for settings galleries.
+struct OrbStylePreviewView: View {
+  let style: OrbStyleKind
+  var metric: OrbMetricKind = .outputSpeed
+  var name: String = "全部来源"
+  var showNameplate: Bool = false
+  var showTrafficChip: Bool = false
+  var themeID: String = "vehicles"
+  var level: Int = 3
+  var titleText: String = "极速巡航"
+  var heat: Double = 0.62
+  var overdrive: Double = 0
+  var intensity: Double = 1.0
+  var animating: Bool = false
+  var staticPhase: Double? = 0.35
+  var previewSize: CGFloat = 72
+  var compactCharacter: Bool = true
+  var characterPreviewImage: NSImage? = nil
+  var characterLabel: String = "Claude 娘"
+
+  @Environment(\.colorScheme) private var colorScheme
+  private var isDark: Bool { colorScheme == .dark }
+
+  private var accent: Color {
+    HeroSpeedometerBezelView.freshColor(forFrac: heat, dark: isDark, overdrive: overdrive)
+  }
+
+  private var sampleValueText: String {
+    switch metric {
+    case .outputSpeed: return "86"
+    case .totalThroughput: return "124k"
+    case .costPerSec: return "$0.04"
+    }
+  }
+
+  var body: some View {
+    VStack(spacing: 5) {
+      Group {
+        switch style {
+        case .led:
+          LedGaugeOrbView(
+            heat: heat,
+            accent: accent,
+            valueText: sampleValueText,
+            unitText: metric.unitLabel,
+            titleText: titleText,
+            animating: animating,
+            isActive: animating,
+            intensity: intensity,
+            themeID: themeID,
+            level: level,
+            overdrive: overdrive,
+            staticPhase: staticPhase
+          )
+          .frame(width: previewSize, height: previewSize)
+        case .needle:
+          NeedleTachOrbView(
+            heat: heat,
+            accent: accent,
+            valueText: sampleValueText,
+            unitText: metric.unitLabel,
+            animating: animating,
+            isActive: animating,
+            intensity: intensity,
+            themeID: themeID,
+            level: level,
+            overdrive: overdrive,
+            staticPhase: staticPhase
+          )
+          .frame(width: previewSize, height: previewSize)
+        case .liquid:
+          LiquidEnergyOrbView(
+            heat: heat,
+            accent: accent,
+            valueText: sampleValueText,
+            unitText: metric.unitLabel,
+            animating: animating,
+            isActive: animating,
+            intensity: intensity,
+            themeID: themeID,
+            level: level,
+            overdrive: overdrive,
+            staticPhase: staticPhase
+          )
+          .frame(width: previewSize, height: previewSize)
+        case .reactor:
+          ReactorOrbView(
+            heat: heat,
+            accent: accent,
+            valueText: sampleValueText,
+            unitText: metric.unitLabel,
+            animating: animating,
+            isActive: animating,
+            intensity: intensity,
+            themeID: themeID,
+            level: level,
+            overdrive: overdrive,
+            staticPhase: staticPhase
+          )
+          .frame(width: previewSize, height: previewSize)
+        case .minimal:
+          MinimalRingOrbView(
+            heat: heat,
+            accent: accent,
+            valueText: sampleValueText,
+            unitText: metric.unitLabel,
+            animating: animating,
+            isActive: animating,
+            intensity: intensity,
+            themeID: themeID,
+            level: level,
+            overdrive: overdrive,
+            staticPhase: staticPhase
+          )
+          .frame(width: previewSize, height: previewSize)
+        case .character:
+          characterPreview
+        }
+      }
+      .shadow(color: accent.opacity(isDark ? 0.28 : 0.16), radius: compactCharacter ? 5 : 9, y: 2)
+
+      if showNameplate && style != .character {
+        Text(name.isEmpty ? "全部来源" : name)
+          .font(.system(size: compactCharacter ? 9 : 10, weight: .semibold))
+          .foregroundStyle(isDark ? Color.white.opacity(0.92) : Color(white: 0.14))
+          .lineLimit(1)
+          .padding(.horizontal, compactCharacter ? 7 : 10)
+          .padding(.vertical, 2)
+          .background(
+            Capsule().fill(isDark ? Color.black.opacity(0.55) : Color(white: 0.98).opacity(0.92))
+          )
+          .overlay(
+            Capsule().stroke(isDark ? Color.white.opacity(0.24) : accent.opacity(0.32), lineWidth: 0.7)
+          )
+      }
+    }
+    .allowsHitTesting(false)
+  }
+
+  private var characterPreview: some View {
+    let orbDim = previewSize * (compactCharacter ? 0.88 : 0.96)
+    let pillScale: CGFloat = compactCharacter ? 0.78 : 1.0
+    let vendorColor = Color(hex: "#D97757")
+    return HStack(spacing: compactCharacter ? 5 : 8) {
+      VStack(alignment: .trailing, spacing: 3) {
+        miniChip("性能", "1,180", vendorColor, scale: pillScale)
+        if showTrafficChip {
+          miniChip("↓", "12M/s", .cyan, scale: pillScale)
+        } else {
+          miniChip("今日", "$0.42", .orange, scale: pillScale)
+        }
+      }
+      ZStack(alignment: .bottom) {
+        Ellipse()
+          .fill(RadialGradient(colors: [vendorColor.opacity(0.32), .clear], center: .center, startRadius: 2, endRadius: orbDim * 0.48))
+          .frame(width: orbDim * 0.76, height: orbDim * 0.16)
+        if let img = characterPreviewImage {
+          Image(nsImage: img)
+            .resizable()
+            .interpolation(.high)
+            .scaledToFit()
+            .frame(width: orbDim, height: orbDim * 1.08)
+        } else {
+          VStack(spacing: 2) {
+            Image(systemName: "person.crop.circle.badge.sparkles")
+              .font(.system(size: orbDim * 0.36))
+              .foregroundStyle(vendorColor)
+            Text(characterLabel)
+              .font(.system(size: max(7, 8 * pillScale), weight: .semibold))
+              .foregroundStyle(isDark ? Color.white.opacity(0.88) : Color(white: 0.20))
+              .lineLimit(1)
+          }
+          .frame(width: orbDim, height: orbDim)
+          .background(Circle().fill(vendorColor.opacity(0.12)))
+          .overlay(Circle().stroke(vendorColor.opacity(0.45), lineWidth: 1))
+        }
+      }
+      VStack(alignment: .leading, spacing: 3) {
+        miniChip(metric.unitLabel, sampleValueText, accent, scale: pillScale)
+        if !compactCharacter {
+          miniChip("称号", titleText, accent, scale: pillScale)
+        }
+      }
+    }
+    .frame(height: previewSize)
+  }
+
+  private func miniChip(_ label: String, _ value: String, _ color: Color, scale: CGFloat) -> some View {
+    VStack(alignment: .leading, spacing: 0.5) {
+      Text(label)
+        .font(.system(size: 6.5 * scale))
+        .foregroundStyle(isDark ? Color.white.opacity(0.72) : Color(white: 0.30))
+        .lineLimit(1)
+      Text(value)
+        .font(.system(size: 8.5 * scale, weight: .bold, design: .monospaced))
+        .foregroundStyle(color)
+        .lineLimit(1)
+    }
+    .padding(.horizontal, 5 * scale)
+    .padding(.vertical, 2.5 * scale)
+    .background(
+      RoundedRectangle(cornerRadius: 6 * scale, style: .continuous)
+        .fill(isDark ? Color.black.opacity(0.55) : Color(white: 0.98).opacity(0.92))
+    )
+    .overlay(
+      RoundedRectangle(cornerRadius: 6 * scale, style: .continuous)
+        .stroke(color.opacity(0.32), lineWidth: 0.65)
+    )
   }
 }

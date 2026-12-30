@@ -8,11 +8,11 @@
 
 ## 下载安装
 
-前往 [Releases 页面](https://github.com/DesperadoHeart/agent-signal/releases/latest) 下载最新的 `Agent-Signal-2.0.0-macOS.zip`，解压后将 `Agent Signal.app` 拖入「应用程序」目录。
+前往 [Releases 页面](https://github.com/DesperadoHeart/agent-signal/releases/latest) 下载最新的 `Agent-Signal-2.1.0-macOS.zip`，解压后将 `Agent Signal.app` 拖入「应用程序」目录。
 
 本应用为本地 ad hoc 签名、未经 Apple 公证；首次打开若提示无法验证开发者，请在 **系统设置 → 隐私与安全性 → 仍要打开** 中放行。详细说明见 [INSTALL.zh-CN.md](INSTALL.zh-CN.md)。
 
-## 核心特性（v2.0.0）
+## 核心特性（v2.1.0）
 
 - **25 类只读 AI Agent 数据源**
   - 覆盖 Codex、Claude Code / Desktop、DSH、OpenCode、Gemini CLI、omp、Antigravity、WorkBuddy / WorkBuddy AI、ZCode、Kimi Code、Grok Build、Pi、OpenClaw、Hermes Agent、Factory Droid、Devin CLI、Qoder IDE / CLI、CodeBuddy Code、OpenBitFun、Command Code、千问 Go!、MiniMax Code。
@@ -24,8 +24,12 @@
   - 深浅色自适应高斯模糊与玻璃组件体系（面板、图表、分段标签、按钮、历史窗口、排行榜、分享工坊与设置窗口）。
   - 极简无指针清新码表，动画严格收敛于内圆范围，随主题与深浅色自适应。
   - 近 1 分钟平滑速度曲线（支持悬停探针）、7 维性能评分（基准 1,000）与实时花费估算。
-- **6 种桌面悬浮窗**
-  - `LED 仪表`、`指针转速表`、`能量液球`、`反应堆`、`极简圆环`、`伴侣角色`，支持多开、自由缩放与深浅色同步。
+- **6 种桌面悬浮窗（含尺寸调节、实时预览与伴侣角色）**
+  - `LED 仪表`、`指针转速表`、`能量液球`、`反应堆`、`极简圆环`、`伴侣角色`，支持多开、**96–320 px 自由缩放**（预设 小/默认/大/超大，中心锚定不跳动）、深浅色同步。
+  - 设置页内置顶部动态 **效果预览栏** 与 **3×2 可点击样式预览网格**，并附完整中文样式说明。
+  - **伴侣角色（AI 娘）**：支持按需从 `zoefix/agent-speed` 的 `characters` Release 拉取 17 位 AI 娘目录与角色包（不内置第三方插画，严格校验文件大小与 SHA-256，保留 `genderswapai.com` 画师署名链接），内置 **Metal (`CAMetalLayer`)** 实时骨骼蒙皮与物理摆动渲染引擎。
+- **内置 GitHub Release 自动检查更新与一键更新**
+  - 设置 →「关于与诊断」显示项目版本号与构建号，有新版本时侧边栏及版本行自动显示**小红点提示**，支持一键下载、SHA-256 校验、签名验证、原子替换并自动重启。
 - **多会话红绿灯（信号灯）**
   - 直接复用当前监控协调器的统一数据链路接入所有已启用 Agent（已移除旧版 Codex 索引残留）。
   - 支持横向 / 竖向排列、仅灯模式、标题开关、置顶、跨桌面、50%–500% 缩放与独立切灯提示音。
@@ -46,7 +50,7 @@ open "dist/Agent Signal.app"
 
 构建产物：
 - `dist/Agent Signal.app`（Universal `arm64` + `x86_64`，ad hoc 签名校验通过）
-- `dist/Agent-Signal-2.0.0-macOS.zip`
+- `dist/Agent-Signal-2.1.0-macOS.zip`
 
 ## 常用检查命令
 

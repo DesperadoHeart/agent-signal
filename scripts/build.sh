@@ -9,7 +9,7 @@ for architecture in $architectures; do
   xcrun swiftc -swift-version 5 -O -parse-as-library \
     -sdk "$sdk_path" -target "$architecture-apple-macos13.0" \
     -module-cache-path "${TMPDIR:-/tmp}/agent-signal-module-cache" \
-    "${sources[@]}" -lsqlite3 -framework Network -o ".build/AgentSignal-$architecture"
+    "${sources[@]}" -lsqlite3 -framework Network -framework Metal -framework QuartzCore -o ".build/AgentSignal-$architecture"
 done
 rm -rf "dist/Codex Signal.app" "dist/Codex-Signal-2.0.0-macOS.zip"
 app_path="dist/Agent Signal.app"
@@ -27,7 +27,8 @@ xcrun iconutil -c icns .build/AppIcon.iconset -o "$app_path/Contents/Resources/A
 cp INSTALL.zh-CN.md dist/安装说明.txt
 codesign --force --sign - "$app_path"
 codesign --verify --deep --strict "$app_path"
-archive="dist/Agent-Signal-2.0.0-macOS.zip"
+app_version="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' Resources/Info.plist)"
+archive="dist/Agent-Signal-${app_version}-macOS.zip"
 staging=".build/package"
 rm -rf "$staging"
 mkdir -p "$staging"

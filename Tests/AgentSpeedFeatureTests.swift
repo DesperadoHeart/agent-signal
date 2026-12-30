@@ -371,6 +371,124 @@ import SQLite3
         "MenuBarSpeedGauge.makeImage returns 17x17 non-template image for progress \(prog)")
     }
 
+    // 14. OrbConfig size clamping, presets, and Codable round-trip
+    var orbCfg = OrbConfig()
+    expect(orbCfg.size == OrbConfig.defaultSize && orbCfg.clampedSize == 168,
+      "OrbConfig default size is 168")
+    orbCfg.size = 40
+    expect(orbCfg.clampedSize == OrbConfig.minSize, "OrbConfig clamps too-small size to minSize")
+    orbCfg.size = 500
+    expect(orbCfg.clampedSize == OrbConfig.maxSize, "OrbConfig clamps too-large size to maxSize")
+    orbCfg.size = .nan
+    expect(orbCfg.clampedSize == OrbConfig.defaultSize, "OrbConfig falls back to defaultSize for NaN")
+    orbCfg.size = 216
+    if let encoded = try? JSONEncoder().encode(orbCfg),
+       let decoded = try? JSONDecoder().decode(OrbConfig.self, from: encoded) {
+      expect(decoded.size == 216 && decoded.clampedSize == 216, "OrbConfig size round-trips via Codable")
+    } else {
+      expect(false, "OrbConfig should encode/decode cleanly")
+    }
+    expect(OrbConfig.sizePresets.allSatisfy { $0.value >= OrbConfig.minSize && $0.value <= OrbConfig.maxSize },
+      "All OrbConfig size presets are within valid bounds")
+    expect(OrbStyleKind.allCases.allSatisfy { !$0.descriptionText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty },
+      "All OrbStyleKind values have non-empty descriptions")
+
+    // 15. CharacterPackStore security allowlist, path validation, vendor mapping, and RigEvaluator math
+    expect(CharacterPackConstants.isAllowedURL(URL(string: "https://github.com/zoefix/agent-speed/releases/download/characters/catalog.json")!),
+      "Allows github.com HTTPS character catalog URL")
+    expect(CharacterPackConstants.isAllowedURL(URL(string: "https://release-assets.githubusercontent.com/test/claude-3.zip")!),
+      "Allows release-assets.githubusercontent.com HTTPS URL")
+    expect(!CharacterPackConstants.isAllowedURL(URL(string: "http://github.com/zoefix/agent-speed/releases/download/characters/catalog.json")!),
+      "Rejects non-HTTPS character URL")
+    expect(!CharacterPackConstants.isAllowedURL(URL(string: "https://evil.example.com/claude-3.zip")!),
+      "Rejects untrusted host character URL")
+    expect(CharacterPackConstants.isSafeRelativePath("poses/idle/rig.json"), "Allows safe relative pack path")
+    expect(!CharacterPackConstants.isSafeRelativePath("../escape/rig.json"), "Rejects path traversal")
+    expect(!CharacterPackConstants.isSafeRelativePath("/etc/passwd"), "Rejects absolute path")
+    expect(CharacterPackConstants.vendor(forModelFamily: "meta-llama/Llama-3.3-70B") == "meta", "Maps Llama family to meta")
+    expect(CharacterPackConstants.vendor(forModelFamily: "doubao-pro-32k") == "bytedance", "Maps Doubao family to bytedance")
+    expect(CharacterPackConstants.vendor(forModelFamily: "hunyuan-turbo") == "tencent", "Maps Hunyuan family to tencent")
+
+    let validManifest = CharacterManifest(
+      format: CharacterPackConstants.packFormat,
+      version: 1,
+      id: "claude",
+      packVersion: 3,
+      name: ["zh-Hans": "Claude 娘"],
+      vendors: ["anthropic"],
+      accent: "#D97757",
+      artist: CharacterArtistCredit(name: "ZipZipPipe", url: "https://genderswapai.com/zh-CN/ai-gijinka/claude"),
+      license: nil,
+      minApp: nil,
+      poses: ["idle": "poses/idle"],
+      states: nil,
+      preview: "preview.png"
+    )
+    do {
+      try CharacterManifest.validate(validManifest, expectedID: "claude")
+      expect(true, "Valid character manifest passes validation")
+    } catch {
+      expect(false, "Valid character manifest failed validation: \(error)")
+    }
+    let badManifest = CharacterManifest(
+      format: CharacterPackConstants.packFormat,
+      version: 1,
+      id: "claude",
+      packVersion: 3,
+      name: ["zh-Hans": "Claude 娘"],
+      vendors: ["anthropic"],
+      accent: "#D97757",
+      artist: nil,
+      license: nil,
+      minApp: nil,
+      poses: ["idle": "../evil"],
+      states: nil,
+      preview: "preview.png"
+    )
+    do {
+      try CharacterManifest.validate(badManifest, expectedID: "claude")
+      expect(false, "Traversal manifest must be rejected")
+    } catch {
+      expect(true, "Traversal manifest is rejected")
+    }
+
+    let sampleRig = RigDocument(
+      format: "agent-speed-character",
+      version: 1,
+      canvas: [100, 100],
+      atlas: RigAtlasInfo(file: "atlas.png", size: [100, 100]),
+      landmarks: RigLandmarks(face: [40, 10, 60, 30], feet: [50, 100], torsoLength: 30, objectSide: "left"),
+      bones: [RigBone(name: "root", parent: nil, pivot: [50, 100])],
+      params: [RigParam(id: "PosX", min: -1, max: 1, default: 0)],
+      drivers: [RigDriver(param: "PosX", bone: "root", channel: "x", keys: [[-1, -10], [1, 10]])],
+      physics: [],
+      partDrivers: [RigPartDriver(param: "PosX", part: "body", keys: [[0, 1], [1, 0.25]])],
+      parts: [RigPart(name: "body", tag: "body", order: 0, vertices: [10, 20], uv: [10, 20], triangles: [], influences: 1, bones: [0], weights: [1])]
+    )
+    let evaluator = RigEvaluator(doc: sampleRig)
+    let worlds = evaluator.computeWorldMatrices(params: ["PosX": 0.5])
+    let moved = evaluator.skinVertex(sampleRig.parts[0], vertexIndex: 0, worlds: worlds)
+    expect(abs(moved.x - 15) < 0.001 && abs(moved.y - 20) < 0.001, "RigEvaluator skins bone translation accurately")
+    expect(abs(evaluator.partOpacity(name: "body", params: ["PosX": 0.5]) - 0.625) < 0.001,
+      "RigEvaluator interpolates partDrivers opacity accurately")
+
+    // 16. AppUpdater version comparison, SHA-256 parsing, and URL allowlist
+    expect(AppUpdateConstants.normalizeVersion("v2.1.0") == "2.1.0", "Strips leading v")
+    expect(AppUpdateConstants.normalizeVersion("V2.1.0-beta.1") == "2.1.0", "Strips prerelease suffix")
+    expect(AppUpdateConstants.isNewerVersion(remote: "v2.1.0", than: "2.0.0"), "2.1.0 > 2.0.0")
+    expect(AppUpdateConstants.isNewerVersion(remote: "v2.10.0", than: "2.2.9"), "2.10.0 > 2.2.9 numeric")
+    expect(!AppUpdateConstants.isNewerVersion(remote: "v2.0.0", than: "2.0.0"), "2.0.0 not newer than 2.0.0")
+    expect(!AppUpdateConstants.isNewerVersion(remote: "v1.9.9", than: "2.0.0"), "1.9.9 not newer than 2.0.0")
+    let sampleSHA = "38bb84cc1b7ce84b259c2b6a40a73c5e0ca6c2b29b2d24b4b26a39848777e91f"
+    expect(AppUpdateConstants.extractSHA256(from: "SHA256: \(sampleSHA)") == sampleSHA,
+      "Extracts SHA256 from release notes")
+    expect(AppUpdateConstants.extractSHA256(from: "no hash here") == nil,
+      "Returns nil when no SHA256 present")
+    expect(AppUpdateConstants.isAllowedURL(AppUpdateConstants.latestReleaseAPI),
+      "Allows api.github.com HTTPS")
+    expect(!AppUpdateConstants.isAllowedURL(URL(string: "https://example.com/app.zip")!),
+      "Rejects untrusted update download host")
+
     print("PASS: \(checks) Agent Speed feature checks")
   }
 }

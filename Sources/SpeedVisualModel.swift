@@ -107,7 +107,7 @@ struct EffectTierTracker: Sendable {
     return current
   }
 
-  private func evaluate(value: Double, redline r: Double) -> EffectTier {
+  func evaluate(value: Double, redline r: Double) -> EffectTier {
     let tiers: [EffectTier] = [.redline, .overdrive, .boost, .cruise]
     for tier in tiers {
       let enter = tier.threshold(redline: r)

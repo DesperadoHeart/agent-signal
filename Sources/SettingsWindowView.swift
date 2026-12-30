@@ -5,6 +5,8 @@ struct SettingsWindowView: View {
   @ObservedObject var hub: HubCoordinator
   @ObservedObject var hubSettings: HubSettings
   @ObservedObject var signalSettings: WindowSettings
+  @ObservedObject var characterStore: CharacterPackStore
+  @ObservedObject var updater: AppUpdater
   @State private var selectedTab: SettingsTab = .general
   @State private var hoveredTab: SettingsTab? = nil
   @State private var sourceSearch: String = ""
@@ -19,6 +21,8 @@ struct SettingsWindowView: View {
     self.hub = hub
     self.hubSettings = hub.settings
     self.signalSettings = signalSettings
+    self.characterStore = hub.characterStore
+    self.updater = hub.updater
   }
 
   enum SettingsTab: String, CaseIterable, Identifiable {
@@ -127,6 +131,9 @@ struct SettingsWindowView: View {
     } message: {
       Text("将删除 ~/Library/Application Support/AgentSignal/history.sqlite 中的全部历史汇总与流量记录，此操作不可撤销。")
     }
+    .task {
+      await updater.checkForUpdates(force: false, networkEnabled: hubSettings.networkEnabled)
+    }
   }
 
   private var frostedSidebar: some View {
@@ -161,7 +168,12 @@ struct SettingsWindowView: View {
               .lineLimit(1)
               .fixedSize(horizontal: true, vertical: false)
             Spacer(minLength: 4)
-            if count > 0 {
+            if tab == .about && updater.hasUpdate {
+              Circle()
+                .fill(Color.red)
+                .frame(width: 7, height: 7)
+                .shadow(color: Color.red.opacity(0.55), radius: 3)
+            } else if count > 0 {
               Text("\(count)")
                 .font(.caption2.weight(.semibold).monospacedDigit())
                 .foregroundStyle(isSelected ? tab.tint : .secondary)
@@ -464,12 +476,19 @@ struct SettingsWindowView: View {
                 .frame(width: 200)
             }
             MacGlassDivider()
-            settingRow("样式") {
-              Picker("样式", selection: $hubSettings.orbs[idx].style) {
-                ForEach(OrbStyleKind.allCases) { s in Text(s.title).tag(s) }
+            orbLivePreviewBanner(for: hubSettings.orbs[idx])
+            MacGlassDivider()
+            VStack(alignment: .leading, spacing: 8) {
+              HStack {
+                Text("样式")
+                  .font(.callout)
+                  .foregroundStyle(.primary)
+                Spacer()
+                Text(hubSettings.orbs[idx].style.title)
+                  .font(.caption.weight(.medium))
+                  .foregroundStyle(selectedTab.tint)
               }
-              .labelsHidden()
-              .frame(width: 180)
+              orbStyleGallery(for: idx)
             }
             MacGlassDivider()
             settingRow("显示指标") {
@@ -480,15 +499,399 @@ struct SettingsWindowView: View {
               .frame(width: 180)
             }
             MacGlassDivider()
+            settingRow("悬浮窗大小") {
+              VStack(alignment: .trailing, spacing: 6) {
+                HStack(spacing: 10) {
+                  Slider(
+                    value: Binding(
+                      get: { hubSettings.orbs[idx].clampedSize },
+                      set: { hubSettings.orbs[idx].size = $0 }
+                    ),
+                    in: OrbConfig.minSize...OrbConfig.maxSize,
+                    step: 4
+                  )
+                  .frame(width: 170)
+                  Text("\(Int(hubSettings.orbs[idx].clampedSize.rounded())) px")
+                    .font(.system(.callout, design: .monospaced))
+                    .monospacedDigit()
+                    .foregroundStyle(.secondary)
+                    .frame(width: 56, alignment: .trailing)
+                }
+                HStack(spacing: 6) {
+                  ForEach(OrbConfig.sizePresets, id: \.value) { preset in
+                    let isSelected = abs(hubSettings.orbs[idx].clampedSize - preset.value) < 2
+                    Button {
+                      hubSettings.orbs[idx].size = preset.value
+                    } label: {
+                      Text(preset.title)
+                        .font(.caption2.weight(isSelected ? .semibold : .regular))
+                        .foregroundStyle(isSelected ? selectedTab.tint : .secondary)
+                        .padding(.horizontal, 8)
+                        .padding(.vertical, 3)
+                        .background(
+                          Capsule()
+                            .fill(isSelected ? selectedTab.tint.opacity(0.16) : Color.primary.opacity(0.06))
+                        )
+                        .overlay(
+                          Capsule()
+                            .stroke(isSelected ? selectedTab.tint.opacity(0.45) : Color.primary.opacity(0.10), lineWidth: 0.7)
+                        )
+                    }
+                    .buttonStyle(.plain)
+                  }
+                }
+              }
+            }
+            MacGlassDivider()
             Toggle("始终置顶", isOn: $hubSettings.orbs[idx].pinned)
             Toggle("显示在所有桌面", isOn: $hubSettings.orbs[idx].allSpaces)
             Toggle("鼠标穿透", isOn: $hubSettings.orbs[idx].clickThrough)
             Toggle("显示玻璃名牌", isOn: $hubSettings.orbs[idx].showNameplate)
             Toggle("伴侣模式显示流量卡片", isOn: $hubSettings.orbs[idx].showTrafficChip)
+            if hubSettings.orbs[idx].style == .character {
+              MacGlassDivider()
+              settingRow("绑定伴侣角色") {
+                Picker("伴侣角色", selection: Binding(
+                  get: { hubSettings.orbs[idx].pinnedCharacterID ?? "" },
+                  set: { hubSettings.orbs[idx].pinnedCharacterID = $0.isEmpty ? nil : $0 }
+                )) {
+                  Text("自动（跟随最快模型）").tag("")
+                  ForEach(characterStore.installedList) { pack in
+                    Text(pack.manifest.displayName).tag(pack.id)
+                  }
+                }
+                .labelsHidden()
+                .frame(width: 200)
+              }
+            }
+          }
+        }
+      }
+
+      companionCharactersCard
+    }
+  }
+
+  private var previewCharacterImage: NSImage? {
+    if let first = hub.settings.orbs.first(where: { $0.style == .character }),
+       let pack = hub.orbCharacterPack(orb: first),
+       let img = characterStore.previewImages[pack.id] {
+      return img
+    }
+    if let claude = characterStore.previewImages["claude"] { return claude }
+    return characterStore.installedList.first.flatMap { characterStore.previewImages[$0.id] }
+  }
+
+  private var companionCharactersCard: some View {
+    MacCard(padding: 16, cornerRadius: 16, tint: Color(hex: "#D97757").opacity(0.06)) {
+      VStack(alignment: .leading, spacing: 12) {
+        MacSectionHeader("伴侣角色（AI 娘）") {
+          HStack(spacing: 8) {
+            if characterStore.isAutoDownloading {
+              MacGlassActionButton(title: "停止下载", systemImage: "stop.circle", role: .destructive, compact: true) {
+                characterStore.stopAutoDownload()
+              }
+            }
+            MacGlassActionButton(
+              title: characterStore.isFetchingCatalog ? "刷新中…" : "刷新目录",
+              systemImage: "arrow.clockwise",
+              role: .secondary,
+              compact: true
+            ) {
+              Task { await characterStore.refreshCatalog(force: true, networkEnabled: hubSettings.networkEnabled) }
+            }
+          }
+        }
+
+        Toggle("切换到伴侣模式时自动下载角色包（仅联网开启时）", isOn: $hubSettings.autoDownloadCharacters)
+
+        Text("角色插画来自 ZipZipPipe / 上善无形（genderswapai.com AI 拟人合集），应用本体不内置图片，下载时校验文件大小与 SHA-256。")
+          .font(.caption)
+          .foregroundStyle(.secondary)
+          .fixedSize(horizontal: false, vertical: true)
+
+        if let status = characterStore.autoStatus {
+          HStack(spacing: 6) {
+            ProgressView().controlSize(.small)
+            Text(status).font(.caption).foregroundStyle(.secondary)
+          }
+        }
+        if let err = characterStore.catalogError {
+          Text(err).font(.caption).foregroundStyle(.red)
+        }
+
+        if characterStore.catalog.isEmpty && !characterStore.isFetchingCatalog {
+          HStack {
+            Text("尚未拉取角色目录")
+              .font(.callout)
+              .foregroundStyle(.secondary)
+            Spacer()
+            MacGlassActionButton(title: "拉取 17 位 AI 娘目录", systemImage: "icloud.and.arrow.down", role: .prominent(Color(hex: "#D97757")), compact: true) {
+              Task { await characterStore.refreshCatalog(force: true, networkEnabled: hubSettings.networkEnabled) }
+            }
+          }
+        } else {
+          LazyVGrid(
+            columns: [GridItem(.flexible(), spacing: 10), GridItem(.flexible(), spacing: 10)],
+            spacing: 10
+          ) {
+            ForEach(characterStore.catalog) { entry in
+              companionEntryTile(entry)
+            }
           }
         }
       }
     }
+    .onAppear {
+      Task {
+        await characterStore.refreshCatalog(force: false, networkEnabled: hubSettings.networkEnabled)
+      }
+    }
+  }
+
+  private func companionEntryTile(_ entry: CharacterCatalogEntry) -> some View {
+    let st = characterStore.state(for: entry.id)
+    let thumb = characterStore.previewImages[entry.id]
+    return HStack(spacing: 10) {
+      ZStack {
+        RoundedRectangle(cornerRadius: 10, style: .continuous)
+          .fill(entry.accentColor.opacity(0.12))
+        if let img = thumb {
+          Image(nsImage: img)
+            .resizable()
+            .interpolation(.high)
+            .scaledToFit()
+            .padding(3)
+        } else {
+          Image(systemName: "person.fill")
+            .foregroundStyle(entry.accentColor.opacity(0.75))
+        }
+      }
+      .frame(width: 48, height: 60)
+
+      VStack(alignment: .leading, spacing: 3) {
+        HStack(spacing: 5) {
+          Circle().fill(entry.accentColor).frame(width: 7, height: 7)
+          Text(entry.displayName)
+            .font(.callout.weight(.semibold))
+            .lineLimit(1)
+        }
+        Text(CharacterPackConstants.formatBytes(entry.size))
+          .font(.caption2.monospacedDigit())
+          .foregroundStyle(.secondary)
+        if let artist = entry.artist {
+          if let rawURL = artist.url, let url = URL(string: rawURL) {
+            Link(artist.name, destination: url)
+              .font(.caption2)
+              .lineLimit(1)
+          } else {
+            Text(artist.name)
+              .font(.caption2)
+              .foregroundStyle(.secondary)
+              .lineLimit(1)
+          }
+        }
+        companionActionRow(entry: entry, state: st)
+      }
+      Spacer(minLength: 0)
+    }
+    .padding(9)
+    .background(
+      RoundedRectangle(cornerRadius: 12, style: .continuous)
+        .fill(Color.primary.opacity(0.04))
+    )
+    .overlay(
+      RoundedRectangle(cornerRadius: 12, style: .continuous)
+        .stroke(entry.accentColor.opacity(st == .installed ? 0.45 : 0.14), lineWidth: 0.9)
+    )
+    .onAppear {
+      characterStore.loadPreviewIfNeeded(for: entry, networkEnabled: hubSettings.networkEnabled)
+    }
+  }
+
+  @ViewBuilder private func companionActionRow(entry: CharacterCatalogEntry, state: CharacterDownloadState) -> some View {
+    switch state {
+    case .idle:
+      MacGlassActionButton(title: "下载", systemImage: "arrow.down.circle", role: .prominent(entry.accentColor), compact: true) {
+        characterStore.download(entry: entry, networkEnabled: hubSettings.networkEnabled)
+      }
+    case .queued:
+      HStack(spacing: 6) {
+        Text("排队中").font(.caption2).foregroundStyle(.secondary)
+        Button("取消") { characterStore.cancelDownload(id: entry.id) }
+          .buttonStyle(.link).font(.caption2)
+      }
+    case .downloading(let progress):
+      HStack(spacing: 6) {
+        ProgressView(value: progress).frame(width: 72)
+        Text("\(Int(progress * 100))%").font(.caption2.monospacedDigit()).foregroundStyle(.secondary)
+        Button("取消") { characterStore.cancelDownload(id: entry.id) }
+          .buttonStyle(.link).font(.caption2)
+      }
+    case .verifying:
+      Text("校验 SHA-256…").font(.caption2).foregroundStyle(.secondary)
+    case .installing:
+      Text("安装中…").font(.caption2).foregroundStyle(.secondary)
+    case .installed:
+      HStack(spacing: 8) {
+        Label("已安装", systemImage: "checkmark.circle.fill")
+          .font(.caption2.weight(.medium))
+          .foregroundStyle(.green)
+        Button("删除") { characterStore.remove(id: entry.id) }
+          .buttonStyle(.link).font(.caption2).foregroundStyle(.red)
+      }
+    case .updateAvailable:
+      HStack(spacing: 8) {
+        MacGlassActionButton(title: "更新", systemImage: "arrow.triangle.2.circlepath", role: .prominent(entry.accentColor), compact: true) {
+          characterStore.download(entry: entry, networkEnabled: hubSettings.networkEnabled)
+        }
+        Button("删除") { characterStore.remove(id: entry.id) }
+          .buttonStyle(.link).font(.caption2).foregroundStyle(.red)
+      }
+    case .failed(let msg):
+      VStack(alignment: .leading, spacing: 2) {
+        Text(msg).font(.caption2).foregroundStyle(.red).lineLimit(1)
+        MacGlassActionButton(title: "重试", systemImage: "arrow.clockwise", role: .secondary, compact: true) {
+          characterStore.download(entry: entry, networkEnabled: hubSettings.networkEnabled)
+        }
+      }
+    }
+  }
+
+  private func orbLivePreviewBanner(for cfg: OrbConfig) -> some View {
+    let previewScale = (cfg.clampedSize - OrbConfig.minSize) / (OrbConfig.maxSize - OrbConfig.minSize)
+    let stageOrbDim: CGFloat = cfg.style == .character
+      ? CGFloat(66 + previewScale * 26)
+      : CGFloat(56 + previewScale * 44)
+    return VStack(spacing: 6) {
+      HStack {
+        Label("效果预览", systemImage: "sparkles")
+          .font(.caption.weight(.medium))
+          .foregroundStyle(.secondary)
+        Spacer()
+        Text("\(cfg.style.title) · \(Int(cfg.clampedSize.rounded())) px · \(cfg.metric.title)")
+          .font(.caption2.monospacedDigit())
+          .foregroundStyle(.secondary)
+      }
+      ZStack {
+        RoundedRectangle(cornerRadius: 12, style: .continuous)
+          .fill(
+            LinearGradient(
+              colors: [selectedTab.tint.opacity(0.10), Color.primary.opacity(0.03)],
+              startPoint: .topLeading,
+              endPoint: .bottomTrailing
+            )
+          )
+        RoundedRectangle(cornerRadius: 12, style: .continuous)
+          .stroke(Color.primary.opacity(0.08), lineWidth: 0.7)
+        OrbStylePreviewView(
+          style: cfg.style,
+          metric: cfg.metric,
+          name: cfg.name,
+          showNameplate: cfg.showNameplate,
+          showTrafficChip: cfg.showTrafficChip,
+          themeID: hubSettings.selectedThemeID,
+          level: max(2, hub.titleLevel),
+          titleText: hub.currentTitleText,
+          heat: 0.64,
+          overdrive: 0,
+          intensity: hubSettings.effectsIntensity.multiplier,
+          animating: hubSettings.effectsIntensity != .off,
+          staticPhase: nil,
+          previewSize: stageOrbDim,
+          compactCharacter: false,
+          characterPreviewImage: previewCharacterImage
+        )
+        .padding(.vertical, 12)
+        .animation(.easeOut(duration: 0.16), value: cfg.clampedSize)
+        .animation(.easeInOut(duration: 0.2), value: cfg.style)
+      }
+      .frame(maxWidth: .infinity)
+      .frame(height: 148)
+      Text(cfg.style.descriptionText)
+        .font(.caption)
+        .foregroundStyle(.secondary)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .fixedSize(horizontal: false, vertical: true)
+    }
+  }
+
+  private func orbStyleGallery(for idx: Int) -> some View {
+    let columns = [
+      GridItem(.flexible(), spacing: 10),
+      GridItem(.flexible(), spacing: 10),
+      GridItem(.flexible(), spacing: 10)
+    ]
+    let cfg = hubSettings.orbs[idx]
+    return LazyVGrid(columns: columns, spacing: 10) {
+      ForEach(OrbStyleKind.allCases) { style in
+        let isSelected = cfg.style == style
+        Button {
+          hubSettings.orbs[idx].style = style
+        } label: {
+          VStack(spacing: 6) {
+            ZStack {
+              OrbStylePreviewView(
+                style: style,
+                metric: cfg.metric,
+                name: cfg.name,
+                showNameplate: false,
+                showTrafficChip: cfg.showTrafficChip,
+                themeID: hubSettings.selectedThemeID,
+                level: max(2, hub.titleLevel),
+                titleText: hub.currentTitleText,
+                heat: 0.62,
+                overdrive: 0,
+                intensity: hubSettings.effectsIntensity.multiplier,
+                animating: false,
+                staticPhase: 0.35,
+                previewSize: style == .character ? 56 : 64,
+                compactCharacter: true,
+                characterPreviewImage: previewCharacterImage
+              )
+            }
+            .frame(maxWidth: .infinity)
+            .frame(height: 74)
+
+            HStack(spacing: 4) {
+              if isSelected {
+                Image(systemName: "checkmark.circle.fill")
+                  .font(.caption2)
+                  .foregroundStyle(selectedTab.tint)
+              }
+              Text(style.title)
+                .font(.caption.weight(isSelected ? .semibold : .regular))
+                .foregroundStyle(isSelected ? .primary : .secondary)
+                .lineLimit(1)
+            }
+            Text(style.descriptionText)
+              .font(.system(size: 10))
+              .foregroundStyle(.secondary)
+              .multilineTextAlignment(.center)
+              .lineSpacing(1.5)
+              .frame(maxWidth: .infinity, minHeight: 28, alignment: .top)
+              .fixedSize(horizontal: false, vertical: true)
+          }
+          .padding(.horizontal, 8)
+          .padding(.vertical, 8)
+          .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
+          .background(orbStyleTileBackground(selected: isSelected))
+          .overlay(orbStyleTileRim(selected: isSelected))
+        }
+        .buttonStyle(.plain)
+        .help(style.descriptionText)
+      }
+    }
+  }
+
+  private func orbStyleTileBackground(selected: Bool) -> some View {
+    RoundedRectangle(cornerRadius: 12, style: .continuous)
+      .fill(selected ? selectedTab.tint.opacity(0.14) : Color.primary.opacity(0.04))
+  }
+
+  private func orbStyleTileRim(selected: Bool) -> some View {
+    RoundedRectangle(cornerRadius: 12, style: .continuous)
+      .stroke(selected ? selectedTab.tint.opacity(0.65) : Color.primary.opacity(0.09), lineWidth: selected ? 1.3 : 0.7)
   }
 
   private var menuBarTab: some View {
@@ -698,10 +1101,35 @@ struct SettingsWindowView: View {
           MacSectionHeader("关于")
           settingRow("应用名称") { Text("Agent Signal").foregroundStyle(.secondary) }
           MacGlassDivider()
-          settingRow("版本") {
-            Text(Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "2.0.0")
-              .font(.system(.callout, design: .monospaced))
-              .foregroundStyle(.secondary)
+          settingRow("项目版本号") {
+            HStack(spacing: 8) {
+              Text("v\(updater.currentVersion)")
+                .font(.system(.callout, design: .monospaced).weight(.semibold))
+                .foregroundStyle(.primary)
+              Text("build \(updater.currentBuild)")
+                .font(.caption.monospacedDigit())
+                .foregroundStyle(.secondary)
+              if updater.hasUpdate, let rel = updater.availableRelease {
+                HStack(spacing: 4) {
+                  Circle().fill(Color.red).frame(width: 7, height: 7)
+                  Text("新版本 v\(rel.version)")
+                    .font(.caption2.weight(.semibold))
+                    .foregroundStyle(.red)
+                }
+                .padding(.horizontal, 7)
+                .padding(.vertical, 2)
+                .background(Capsule().fill(Color.red.opacity(0.12)))
+              }
+            }
+          }
+          MacGlassDivider()
+          settingRow("GitHub 仓库") {
+            HStack(spacing: 10) {
+              Link("DesperadoHeart/agent-signal", destination: AppUpdateConstants.repoURL)
+                .font(.callout)
+              Link("Releases", destination: AppUpdateConstants.releasesURL)
+                .font(.caption)
+            }
           }
           MacGlassDivider()
           settingRow("数据目录") {
@@ -715,6 +1143,24 @@ struct SettingsWindowView: View {
             .fixedSize(horizontal: false, vertical: true)
         }
       }
+
+      MacCard(padding: 16, cornerRadius: 16, tint: updater.hasUpdate ? Color.red.opacity(0.06) : Color.clear) {
+        VStack(alignment: .leading, spacing: 12) {
+          MacSectionHeader("版本更新") {
+            MacGlassActionButton(
+              title: updater.status == .checking ? "检查中…" : "检查更新",
+              systemImage: "arrow.triangle.2.circlepath",
+              role: .secondary,
+              compact: true
+            ) {
+              Task { await updater.checkForUpdates(force: true, networkEnabled: hubSettings.networkEnabled) }
+            }
+            .disabled(updater.status == .checking || !hubSettings.networkEnabled)
+          }
+          updateStatusContent
+        }
+      }
+
       MacCard(padding: 16, cornerRadius: 16) {
         VStack(alignment: .leading, spacing: 12) {
           MacSectionHeader("数据与维护")
@@ -727,6 +1173,114 @@ struct SettingsWindowView: View {
             }
           }
         }
+      }
+    }
+    .onAppear {
+      Task { await updater.checkForUpdates(force: false, networkEnabled: hubSettings.networkEnabled) }
+    }
+  }
+
+  @ViewBuilder private var updateStatusContent: some View {
+    switch updater.status {
+    case .idle:
+      Text("点击“检查更新”从 GitHub Releases 获取最新版本。")
+        .font(.callout)
+        .foregroundStyle(.secondary)
+    case .checking:
+      HStack(spacing: 8) {
+        ProgressView().controlSize(.small)
+        Text("正在检查 GitHub 最新版本…")
+          .font(.callout)
+          .foregroundStyle(.secondary)
+      }
+    case .upToDate(let date):
+      HStack(spacing: 8) {
+        Image(systemName: "checkmark.circle.fill")
+          .foregroundStyle(.green)
+        Text("当前已是最新版本 v\(updater.currentVersion)")
+          .font(.callout)
+        Spacer()
+        Text("检查于 \(date.formatted(date: .omitted, time: .shortened))")
+          .font(.caption)
+          .foregroundStyle(.secondary)
+      }
+    case .updateAvailable(let info):
+      VStack(alignment: .leading, spacing: 10) {
+        HStack(spacing: 8) {
+          Circle().fill(Color.red).frame(width: 8, height: 8)
+          Text("发现新版本 \(info.tagName)")
+            .font(.callout.weight(.semibold))
+          if let size = info.assetSize, size > 0 {
+            Text(CharacterPackConstants.formatBytes(size))
+              .font(.caption.monospacedDigit())
+              .foregroundStyle(.secondary)
+          }
+          Spacer()
+          Link("查看说明", destination: info.htmlURL)
+            .font(.caption)
+        }
+        if !info.body.isEmpty {
+          ScrollView(.vertical, showsIndicators: true) {
+            Text(info.body)
+              .font(.caption)
+              .foregroundStyle(.secondary)
+              .frame(maxWidth: .infinity, alignment: .leading)
+          }
+          .frame(maxHeight: 90)
+          .padding(8)
+          .background(RoundedRectangle(cornerRadius: 8, style: .continuous).fill(Color.primary.opacity(0.04)))
+        }
+        HStack(spacing: 10) {
+          MacGlassActionButton(
+            title: "一键更新至 v\(info.version)",
+            systemImage: "arrow.down.circle.fill",
+            role: .prominent(Color(hex: "#10B981")),
+            compact: false
+          ) {
+            updater.installUpdate(info, networkEnabled: hubSettings.networkEnabled)
+          }
+          Text("更新将自动下载、校验 SHA-256、替换应用并重启。")
+            .font(.caption)
+            .foregroundStyle(.secondary)
+        }
+      }
+    case .downloading(let progress, let info):
+      VStack(alignment: .leading, spacing: 8) {
+        HStack {
+          Text("正在下载 v\(info.version)…")
+            .font(.callout.weight(.medium))
+          Spacer()
+          Text("\(Int(progress * 100))%")
+            .font(.callout.monospacedDigit())
+            .foregroundStyle(.secondary)
+          Button("取消") { updater.cancelDownload() }
+            .buttonStyle(.link)
+            .font(.caption)
+        }
+        ProgressView(value: progress)
+      }
+    case .verifying(let info):
+      HStack(spacing: 8) {
+        ProgressView().controlSize(.small)
+        Text("正在校验 v\(info.version) 安装包与 SHA-256…")
+          .font(.callout)
+          .foregroundStyle(.secondary)
+      }
+    case .installing(let info):
+      HStack(spacing: 8) {
+        ProgressView().controlSize(.small)
+        Text("正在安装 v\(info.version) 并准备自动重启…")
+          .font(.callout)
+          .foregroundStyle(.secondary)
+      }
+    case .failed(let msg):
+      HStack(spacing: 8) {
+        Image(systemName: "exclamationmark.triangle.fill")
+          .foregroundStyle(.orange)
+        Text(msg)
+          .font(.callout)
+          .foregroundStyle(.red)
+          .fixedSize(horizontal: false, vertical: true)
       }
     }
   }
