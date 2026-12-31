@@ -65,6 +65,9 @@ import Combine
     panel.onMoved = { [weak self, id = cfg.id] origin in
       self?.persistOrigin(id: id, origin: origin, panel: panel)
     }
+    panel.onContextMenu = { [weak self, id = cfg.id] event, targetPanel in
+      self?.showContextMenu(for: id, event: event, in: targetPanel)
+    }
     let hosting = NSHostingView(rootView: OrbHostView(hub: hub, orbID: cfg.id))
     hosting.sizingOptions = []
     panel.contentView = hosting
@@ -108,13 +111,180 @@ import Combine
       hub.settings.orbs[idx].originY = Double(snapped.y)
     }
   }
+
+  /// Native AppKit NSMenu built on demand so HubCoordinator's 0.5s ticks never rebuild
+  /// or jump open level-2 submenus (fixes SwiftUI .contextMenu flickering bug on NSPanel).
+  private func showContextMenu(for orbID: UUID, event: NSEvent, in panel: NSPanel) {
+    guard let idx = hub.settings.orbs.firstIndex(where: { $0.id == orbID }),
+          let contentView = panel.contentView else { return }
+    let cfg = hub.settings.orbs[idx]
+    let menu = NSMenu(title: cfg.name)
+    menu.autoenablesItems = false
+
+    func makeActionItem(_ title: String, checked: Bool = false, action: @escaping () -> Void) -> NSMenuItem {
+      let item = OrbMenuItem(title: title, handler: action)
+      item.state = checked ? .on : .off
+      return item
+    }
+
+    func updateOrb(_ mutate: @escaping (inout OrbConfig) -> Void) {
+      guard let i = hub.settings.orbs.firstIndex(where: { $0.id == orbID }) else { return }
+      mutate(&hub.settings.orbs[i])
+    }
+
+    // 1. 样式
+    let styleMenu = NSMenu(title: "样式")
+    for style in OrbStyleKind.allCases {
+      styleMenu.addItem(makeActionItem(style.title, checked: cfg.style == style) {
+        updateOrb { $0.style = style }
+      })
+    }
+    let styleRoot = NSMenuItem(title: "样式", action: nil, keyEquivalent: "")
+    styleRoot.submenu = styleMenu
+    menu.addItem(styleRoot)
+
+    // 2. 速度主题
+    let themeMenu = NSMenu(title: "速度主题")
+    for t in SpeedTitleTheme.builtInThemes {
+      themeMenu.addItem(makeActionItem(t.name, checked: hub.settings.selectedThemeID == t.id) { [weak self] in
+        self?.hub.settings.selectedThemeID = t.id
+      })
+    }
+    if !hub.settings.customThemes.isEmpty {
+      themeMenu.addItem(.separator())
+      for t in hub.settings.customThemes {
+        themeMenu.addItem(makeActionItem(t.name, checked: hub.settings.selectedThemeID == t.id) { [weak self] in
+          self?.hub.settings.selectedThemeID = t.id
+        })
+      }
+    }
+    let themeRoot = NSMenuItem(title: "速度主题", action: nil, keyEquivalent: "")
+    themeRoot.submenu = themeMenu
+    menu.addItem(themeRoot)
+
+    // 3. 指标
+    let metricMenu = NSMenu(title: "指标")
+    for m in OrbMetricKind.allCases {
+      metricMenu.addItem(makeActionItem(m.title, checked: cfg.metric == m) {
+        updateOrb { $0.metric = m }
+      })
+    }
+    let metricRoot = NSMenuItem(title: "指标", action: nil, keyEquivalent: "")
+    metricRoot.submenu = metricMenu
+    menu.addItem(metricRoot)
+
+    // 4. 大小
+    let sizeMenu = NSMenu(title: "大小")
+    for preset in OrbConfig.sizePresets {
+      let label = "\(preset.title) (\(Int(preset.value)) px)"
+      sizeMenu.addItem(makeActionItem(label, checked: abs(cfg.clampedSize - preset.value) < 2) {
+        updateOrb { $0.size = preset.value }
+      })
+    }
+    let sizeRoot = NSMenuItem(title: "大小", action: nil, keyEquivalent: "")
+    sizeRoot.submenu = sizeMenu
+    menu.addItem(sizeRoot)
+
+    // 5. 来源筛选
+    let sourceMenu = NSMenu(title: "来源筛选")
+    sourceMenu.addItem(makeActionItem("全部来源", checked: cfg.sources.isEmpty) {
+      updateOrb { $0.sources = []; $0.name = "全部来源" }
+    })
+    sourceMenu.addItem(.separator())
+    for s in AgentSource.allCases {
+      sourceMenu.addItem(makeActionItem(s.displayName, checked: cfg.sources == [s.rawValue]) {
+        updateOrb { $0.sources = [s.rawValue]; $0.name = s.displayName }
+      })
+    }
+    let sourceRoot = NSMenuItem(title: "来源筛选", action: nil, keyEquivalent: "")
+    sourceRoot.submenu = sourceMenu
+    menu.addItem(sourceRoot)
+
+    // 6. 伴侣角色
+    if cfg.style == .character {
+      let charMenu = NSMenu(title: "伴侣角色")
+      let isAuto = (cfg.pinnedCharacterID ?? "").isEmpty
+      charMenu.addItem(makeActionItem("自动（跟随最快模型）", checked: isAuto) {
+        updateOrb { $0.pinnedCharacterID = nil }
+      })
+      let packs = hub.characterStore.installedList
+      if !packs.isEmpty {
+        charMenu.addItem(.separator())
+        for pack in packs {
+          charMenu.addItem(makeActionItem(pack.manifest.displayName, checked: cfg.pinnedCharacterID == pack.id) {
+            updateOrb { $0.pinnedCharacterID = pack.id }
+          })
+        }
+      }
+      let charRoot = NSMenuItem(title: "伴侣角色", action: nil, keyEquivalent: "")
+      charRoot.submenu = charMenu
+      menu.addItem(charRoot)
+    }
+
+    menu.addItem(.separator())
+    menu.addItem(makeActionItem("置顶", checked: cfg.pinned) {
+      updateOrb { $0.pinned.toggle() }
+    })
+    menu.addItem(makeActionItem("鼠标穿透", checked: cfg.clickThrough) {
+      updateOrb { $0.clickThrough.toggle() }
+    })
+    menu.addItem(makeActionItem("显示名牌", checked: cfg.showNameplate) {
+      updateOrb { $0.showNameplate.toggle() }
+    })
+    menu.addItem(.separator())
+    menu.addItem(makeActionItem("新建悬浮窗") { [weak self] in
+      self?.hub.addOrb(style: cfg.style)
+    })
+    menu.addItem(makeActionItem("打开面板") { [weak self] in
+      self?.hub.onToggleTrafficLight?()
+    })
+    if hub.settings.orbs.count > 1 {
+      menu.addItem(makeActionItem("关闭全部悬浮窗") { [weak self] in
+        self?.hub.onToggleOrbs?()
+      })
+      menu.addItem(makeActionItem("移除此悬浮窗") { [weak self] in
+        self?.hub.removeOrb(id: orbID)
+      })
+    } else {
+      menu.addItem(makeActionItem("关闭悬浮窗") { [weak self] in
+        self?.hub.onToggleOrbs?()
+      })
+    }
+
+    // Pop up detached from SwiftUI event bridge so submenus remain rock-solid during live updates.
+    NSMenu.popUpContextMenu(menu, with: event, for: contentView)
+  }
+}
+
+private final class OrbMenuItem: NSMenuItem {
+  private let handler: () -> Void
+
+  init(title: String, handler: @escaping () -> Void) {
+    self.handler = handler
+    super.init(title: title, action: #selector(invoke), keyEquivalent: "")
+    self.target = self
+  }
+
+  required init(coder: NSCoder) {
+    fatalError("init(coder:) has not been implemented")
+  }
+
+  @objc private func invoke() {
+    handler()
+  }
 }
 
 final class OrbDraggablePanel: NSPanel {
   var onMoved: ((NSPoint) -> Void)?
+  var onContextMenu: ((NSEvent, NSPanel) -> Void)?
   private var dragStart: (frame: NSRect, mouse: NSPoint)?
 
   override func sendEvent(_ event: NSEvent) {
+    if event.type == .rightMouseDown || (event.type == .leftMouseDown && event.modifierFlags.contains(.control)) {
+      dragStart = nil
+      onContextMenu?(event, self)
+      return
+    }
     if event.type == .leftMouseDown {
       dragStart = (frame, convertPoint(toScreen: event.locationInWindow))
     } else if event.type == .leftMouseDragged, let start = dragStart {
@@ -197,7 +367,6 @@ struct OrbHostView: View {
         roundOrbLayout
       }
     }
-    .contextMenu { orbMenu }
     .preferredColorScheme(settings.appearance.colorScheme)
     .accessibilityElement(children: .combine)
     .accessibilityLabel("\(config.name) 悬浮窗，\(valueText) \(config.metric.unitLabel)")
@@ -574,107 +743,6 @@ struct OrbHostView: View {
     case "moonshot": return Color(hex: "#6366F1")
     case "zhipu": return Color(hex: "#2563EB")
     default: return Color(hex: "#06B6D4")
-    }
-  }
-
-  @ViewBuilder private var orbMenu: some View {
-    Menu("样式") {
-      ForEach(OrbStyleKind.allCases) { style in
-        Button(style.title) { update { $0.style = style } }
-      }
-    }
-    Menu("速度主题") {
-      ForEach(SpeedTitleTheme.builtInThemes) { t in
-        Button {
-          settings.selectedThemeID = t.id
-        } label: {
-          if settings.selectedThemeID == t.id {
-            Label(t.name, systemImage: "checkmark")
-          } else {
-            Text(t.name)
-          }
-        }
-      }
-      if !settings.customThemes.isEmpty {
-        Divider()
-        ForEach(settings.customThemes) { t in
-          Button {
-            settings.selectedThemeID = t.id
-          } label: {
-            if settings.selectedThemeID == t.id {
-              Label(t.name, systemImage: "checkmark")
-            } else {
-              Text(t.name)
-            }
-          }
-        }
-      }
-    }
-    Menu("指标") {
-      ForEach(OrbMetricKind.allCases) { m in
-        Button(m.title) { update { $0.metric = m } }
-      }
-    }
-    Menu("大小") {
-      ForEach(OrbConfig.sizePresets, id: \.value) { preset in
-        Button {
-          update { $0.size = preset.value }
-        } label: {
-          if abs(config.clampedSize - preset.value) < 2 {
-            Label("\(preset.title) (\(Int(preset.value)) px)", systemImage: "checkmark")
-          } else {
-            Text("\(preset.title) (\(Int(preset.value)) px)")
-          }
-        }
-      }
-    }
-    Menu("来源筛选") {
-      Button("全部来源") { update { $0.sources = []; $0.name = "全部来源" } }
-      Divider()
-      ForEach(AgentSource.allCases) { s in
-        Button(s.displayName) {
-          update { $0.sources = [s.rawValue]; $0.name = s.displayName }
-        }
-      }
-    }
-    if config.style == .character {
-      Menu("伴侣角色") {
-        Button {
-          update { $0.pinnedCharacterID = nil }
-        } label: {
-          if (config.pinnedCharacterID ?? "").isEmpty {
-            Label("自动（跟随最快模型）", systemImage: "checkmark")
-          } else {
-            Text("自动（跟随最快模型）")
-          }
-        }
-        if !characterStore.installedList.isEmpty {
-          Divider()
-          ForEach(characterStore.installedList) { pack in
-            Button {
-              update { $0.pinnedCharacterID = pack.id }
-            } label: {
-              if config.pinnedCharacterID == pack.id {
-                Label(pack.manifest.displayName, systemImage: "checkmark")
-              } else {
-                Text(pack.manifest.displayName)
-              }
-            }
-          }
-        }
-      }
-    }
-    Toggle("置顶", isOn: Binding(get: { config.pinned }, set: { v in update { $0.pinned = v } }))
-    Toggle("鼠标穿透", isOn: Binding(get: { config.clickThrough }, set: { v in update { $0.clickThrough = v } }))
-    Toggle("显示名牌", isOn: Binding(get: { config.showNameplate }, set: { v in update { $0.showNameplate = v } }))
-    Divider()
-    Button("新建悬浮窗") { hub.addOrb(style: config.style) }
-    Button("打开面板") { hub.onToggleTrafficLight?() }
-    if hub.settings.orbs.count > 1 {
-      Button("关闭全部悬浮窗") { hub.onToggleOrbs?() }
-      Button("移除此悬浮窗", role: .destructive) { hub.removeOrb(id: orbID) }
-    } else {
-      Button("关闭悬浮窗") { hub.onToggleOrbs?() }
     }
   }
 
