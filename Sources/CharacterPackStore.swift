@@ -414,6 +414,22 @@ private final class PackDownloadDelegate: NSObject, URLSessionDownloadDelegate, 
     catalog = parsed.characters
   }
 
+  nonisolated static func loadThumbnail(from url: URL, maxPixelSize: Int = 220) -> NSImage? {
+    autoreleasepool {
+      guard let source = CGImageSourceCreateWithURL(url as CFURL, nil) else { return nil }
+      let options: [CFString: Any] = [
+        kCGImageSourceCreateThumbnailFromImageAlways: true,
+        kCGImageSourceThumbnailMaxPixelSize: maxPixelSize,
+        kCGImageSourceCreateThumbnailWithTransform: true,
+        kCGImageSourceShouldCacheImmediately: false
+      ]
+      guard let cg = CGImageSourceCreateThumbnailAtIndex(source, 0, options as CFDictionary) else {
+        return nil
+      }
+      return NSImage(cgImage: cg, size: NSSize(width: cg.width, height: cg.height))
+    }
+  }
+
   func scanInstalledPacks() {
     let fm = FileManager.default
     guard let items = try? fm.contentsOfDirectory(
@@ -435,7 +451,7 @@ private final class PackDownloadDelegate: NSObject, URLSessionDownloadDelegate, 
       }
       let pack = InstalledCharacterPack(manifest: manifest, folderURL: dir)
       found[manifest.id] = pack
-      if previewImages[manifest.id] == nil, let img = NSImage(contentsOf: pack.previewURL) {
+      if previewImages[manifest.id] == nil, let img = Self.loadThumbnail(from: pack.previewURL) {
         previewImages[manifest.id] = img
       }
     }
@@ -490,12 +506,12 @@ private final class PackDownloadDelegate: NSObject, URLSessionDownloadDelegate, 
 
   func loadPreviewIfNeeded(for entry: CharacterCatalogEntry, networkEnabled: Bool) {
     if previewImages[entry.id] != nil { return }
-    if let installed = installedPacks[entry.id], let img = NSImage(contentsOf: installed.previewURL) {
+    if let installed = installedPacks[entry.id], let img = Self.loadThumbnail(from: installed.previewURL) {
       previewImages[entry.id] = img
       return
     }
     let cached = previewCacheURL.appendingPathComponent("\(entry.id).png")
-    if let img = NSImage(contentsOf: cached) {
+    if let img = Self.loadThumbnail(from: cached) {
       previewImages[entry.id] = img
       return
     }
@@ -507,11 +523,11 @@ private final class PackDownloadDelegate: NSObject, URLSessionDownloadDelegate, 
       guard let self = self else { return }
       do {
         let (data, response) = try await self.session.data(from: url)
-        guard (response as? HTTPURLResponse)?.statusCode == 200,
-              let img = NSImage(data: data) else { return }
+        guard (response as? HTTPURLResponse)?.statusCode == 200 else { return }
         let fm = FileManager.default
         try? fm.createDirectory(at: self.previewCacheURL, withIntermediateDirectories: true)
         try? data.write(to: cached, options: .atomic)
+        guard let img = Self.loadThumbnail(from: cached) else { return }
         await MainActor.run {
           self.previewImages[entry.id] = img
         }
@@ -712,7 +728,7 @@ private final class PackDownloadDelegate: NSObject, URLSessionDownloadDelegate, 
 
     let pack = InstalledCharacterPack(manifest: manifest, folderURL: destination)
     installedPacks[entry.id] = pack
-    if let img = NSImage(contentsOf: pack.previewURL) {
+    if let img = Self.loadThumbnail(from: pack.previewURL) {
       previewImages[entry.id] = img
     }
   }

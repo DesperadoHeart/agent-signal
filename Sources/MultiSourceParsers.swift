@@ -743,6 +743,7 @@ final class MultiSourceScanner: @unchecked Sendable {
   private let lock = NSLock()
   private var cursors: [String: JSONLSessionCursor] = [:]
   private var antigravityCursors: [String: AntigravityConversationCursor] = [:]
+  private var sqliteMetaCache: [String: (dbMtime: Date, walMtime: Date, walSize: UInt64, states: [ParsedAgentState])] = [:]
   private var seenSQLiteKeys = Set<String>()
   private var lastDiscovery = Date.distantPast
   private var cachedFiles: [(AgentSource, String)] = []
@@ -750,13 +751,30 @@ final class MultiSourceScanner: @unchecked Sendable {
   private var configModes: [AgentSource: ExecutionModeInfo] = [:]
   private var detectedSources = Set<AgentSource>()
 
+  private func fileSignature(path: String) -> (dbMtime: Date, walMtime: Date, walSize: UInt64)? {
+    let fm = FileManager.default
+    guard let dbAttrs = try? fm.attributesOfItem(atPath: path) else { return nil }
+    let dbMtime = (dbAttrs[.modificationDate] as? Date) ?? .distantPast
+    let walAttrs = try? fm.attributesOfItem(atPath: path + "-wal")
+    let walMtime = (walAttrs?[.modificationDate] as? Date) ?? .distantPast
+    let walSize = (walAttrs?[.size] as? NSNumber)?.uint64Value ?? 0
+    return (dbMtime, walMtime, walSize)
+  }
+
   func scan(enabledSources: Set<AgentSource>, customFolders: [String: [String]], now: Date) -> MultiSourceScanBatch {
     lock.lock()
     defer { lock.unlock() }
 
-    if now.timeIntervalSince(lastDiscovery) >= 10 || cachedFiles.isEmpty && cachedDBs.isEmpty {
+    if now.timeIntervalSince(lastDiscovery) >= 25 || (cachedFiles.isEmpty && cachedDBs.isEmpty) {
       lastDiscovery = now
-      discover(enabledSources: enabledSources, customFolders: customFolders)
+      autoreleasepool {
+        discover(enabledSources: enabledSources, customFolders: customFolders)
+      }
+    }
+
+    // Keep seenSQLiteKeys bounded for long-running sessions.
+    if seenSQLiteKeys.count > 12_000 {
+      seenSQLiteKeys.removeAll(keepingCapacity: false)
     }
 
     var agents: [String: ParsedAgentState] = [:]
@@ -816,13 +834,29 @@ final class MultiSourceScanner: @unchecked Sendable {
         if let st { agents[st.agentID] = st }
         allNewResponses.append(contentsOf: news)
       } else if source == .minimaxCode {
-        let (states, news) = MinimaxCodeParser.parseDatabase(path: dbPath, seenKeys: &seenSQLiteKeys, now: now)
-        for st in states { agents[st.agentID] = st }
-        allNewResponses.append(contentsOf: news)
+        if let sig = fileSignature(path: dbPath) {
+          if let cached = sqliteMetaCache[dbPath],
+             cached.dbMtime == sig.dbMtime, cached.walMtime == sig.walMtime, cached.walSize == sig.walSize {
+            for st in cached.states { agents[st.agentID] = st }
+          } else {
+            let (states, news) = MinimaxCodeParser.parseDatabase(path: dbPath, seenKeys: &seenSQLiteKeys, now: now)
+            sqliteMetaCache[dbPath] = (sig.dbMtime, sig.walMtime, sig.walSize, states)
+            for st in states { agents[st.agentID] = st }
+            allNewResponses.append(contentsOf: news)
+          }
+        }
       } else if source == .opencode {
-        let (states, news) = parseOpenCodeDB(path: dbPath, now: now)
-        for st in states { agents[st.agentID] = st }
-        allNewResponses.append(contentsOf: news)
+        if let sig = fileSignature(path: dbPath) {
+          if let cached = sqliteMetaCache[dbPath],
+             cached.dbMtime == sig.dbMtime, cached.walMtime == sig.walMtime, cached.walSize == sig.walSize {
+            for st in cached.states { agents[st.agentID] = st }
+          } else {
+            let (states, news) = parseOpenCodeDB(path: dbPath, now: now)
+            sqliteMetaCache[dbPath] = (sig.dbMtime, sig.walMtime, sig.walSize, states)
+            for st in states { agents[st.agentID] = st }
+            allNewResponses.append(contentsOf: news)
+          }
+        }
       } else {
         // Record presence & graceful read for ZCode / Devin / Qoder IDE / OpenClaw
         if let attrs = try? FileManager.default.attributesOfItem(atPath: dbPath),
@@ -917,15 +951,19 @@ final class MultiSourceScanner: @unchecked Sendable {
     let dedupedDBs = foundDBs.filter { uniqueDBs.insert("\($0.0.rawValue):\($0.1)").inserted }
     let agDBs = dedupedDBs
       .filter { $0.0 == .antigravity }
-      .sorted { AntigravityConversationCursor.latestModificationDate(dbPath: $0.1) > AntigravityConversationCursor.latestModificationDate(dbPath: $1.1) }
-      .prefix(60)
+      .map { ($0, AntigravityConversationCursor.latestModificationDate(dbPath: $0.1)) }
+      .sorted { $0.1 > $1.1 }
+      .prefix(24)
+      .map { $0.0 }
     let otherDBs = dedupedDBs.filter { $0.0 != .antigravity }
-    self.cachedDBs = otherDBs + Array(agDBs)
+    self.cachedDBs = otherDBs + agDBs
     self.detectedSources = detected
     let activeKeys = Set(self.cachedFiles.map { "\($0.0.rawValue):\($0.1)" })
     self.cursors = self.cursors.filter { activeKeys.contains($0.key) }
     let activeAGKeys = Set(agDBs.map { $0.1 })
     self.antigravityCursors = self.antigravityCursors.filter { activeAGKeys.contains($0.key) }
+    let activeOtherKeys = Set(otherDBs.map { $0.1 })
+    self.sqliteMetaCache = self.sqliteMetaCache.filter { activeOtherKeys.contains($0.key) }
   }
 
   private func parseOpenCodeDB(path: String, now: Date) -> ([ParsedAgentState], [NormalizedResponse]) {

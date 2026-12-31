@@ -407,7 +407,7 @@ struct CharacterStageEffectsView: View {
   }
 
   var body: some View {
-    TimelineView(.animation(minimumInterval: isActive ? 1.0 / 30.0 : 1.0 / 12.0, paused: !animating)) { timeline in
+    TimelineView(.animation(minimumInterval: isActive ? 1.0 / 24.0 : 1.0 / 4.0, paused: !animating)) { timeline in
       let t = timeline.date.timeIntervalSinceReferenceDate
       Canvas { ctx, size in
         guard intensity > 0 else { return }
@@ -421,7 +421,6 @@ struct CharacterStageEffectsView: View {
           drawParticles(ctx: ctx, size: size, t: t, front: true)
         }
       }
-      .drawingGroup(opaque: false)
       .allowsHitTesting(false)
     }
   }
@@ -1084,6 +1083,14 @@ final class CharacterMetalNSView: NSView {
   private var fallbackImageView = NSImageView()
   private var hasShownMetalFrame = false
   private var pointerOffset: CGPoint? = nil
+  // Reusable GPU & CPU buffers to eliminate per-frame allocations.
+  private var vertexBuffers: [MTLBuffer?] = [nil, nil]
+  private var vertexBufferIndex: Int = 0
+  private var vertexScratch: [SkinnedVertex] = []
+  private var transformedScratch: [SIMD2<Float>] = []
+  private var loadingBands: Set<String> = []
+  private var idleTickAccumulator: Double = 0
+  private var lastTimerFire: CFTimeInterval = CACurrentMediaTime()
 
   override init(frame frameRect: NSRect) {
     super.init(frame: frameRect)
@@ -1187,44 +1194,64 @@ final class CharacterMetalNSView: NSView {
     if self.pack?.id != pack.id || self.pack?.manifest.packVersion != pack.manifest.packVersion {
       self.pack = pack
       self.loadedPoses.removeAll()
+      self.loadingBands.removeAll()
       self.activeBand = "idle"
       self.hasShownMetalFrame = false
       self.fallbackImageView.isHidden = false
-      self.fallbackImageView.image = NSImage(contentsOf: pack.previewURL)
-      // Preload all 5 speed-band poses immediately so high-speed swaps are instant!
-      for b in ["idle", "cruise", "boost", "overdrive", "redline"] {
-        loadPoseAsync(band: b, pack: pack)
-      }
+      self.fallbackImageView.image = CharacterPackStore.loadThumbnail(from: pack.previewURL, maxPixelSize: 320)
+      loadPoseAsync(band: "idle", pack: pack)
     }
-    if loadedPoses[band] == nil, let currentPack = self.pack {
+    if band != "idle" && loadedPoses[band] == nil, let currentPack = self.pack {
       loadPoseAsync(band: band, pack: currentPack)
     }
-    renderFrame()
+    if !hasShownMetalFrame {
+      renderFrame()
+    }
   }
 
   private func loadPoseAsync(band: String, pack: InstalledCharacterPack) {
-    guard let dev = device, let poseURL = pack.poseURL(forBand: band) else { return }
+    guard let dev = device,
+          loadedPoses[band] == nil,
+          !loadingBands.contains(band),
+          let poseURL = pack.poseURL(forBand: band) else { return }
+    loadingBands.insert(band)
     DispatchQueue.global(qos: .userInitiated).async { [weak self] in
-      let rigURL = poseURL.appendingPathComponent("rig.json")
-      let atlasURL = poseURL.appendingPathComponent("atlas.png")
-      guard let data = try? Data(contentsOf: rigURL),
-            let doc = try? JSONDecoder().decode(RigDocument.self, from: data),
-            let imgSource = CGImageSourceCreateWithURL(atlasURL as CFURL, nil),
-            let cgImg = CGImageSourceCreateImageAtIndex(imgSource, 0, nil),
-            let tex = Self.makeTexture(device: dev, image: cgImg) else {
-        return
+      let assets: LoadedPoseAssets? = autoreleasepool {
+        let rigURL = poseURL.appendingPathComponent("rig.json")
+        let atlasURL = poseURL.appendingPathComponent("atlas.png")
+        guard let data = try? Data(contentsOf: rigURL),
+              let doc = try? JSONDecoder().decode(RigDocument.self, from: data),
+              let imgSource = CGImageSourceCreateWithURL(atlasURL as CFURL, nil),
+              let cgImg = CGImageSourceCreateImageAtIndex(imgSource, 0, nil),
+              let tex = Self.makeTexture(device: dev, image: cgImg) else {
+          return nil
+        }
+        let eval = RigEvaluator(doc: doc)
+        return LoadedPoseAssets(
+          evaluator: eval,
+          texture: tex,
+          atlasWidth: Float(cgImg.width),
+          atlasHeight: Float(cgImg.height)
+        )
       }
-      let eval = RigEvaluator(doc: doc)
-      let assets = LoadedPoseAssets(
-        evaluator: eval,
-        texture: tex,
-        atlasWidth: Float(cgImg.width),
-        atlasHeight: Float(cgImg.height)
-      )
       DispatchQueue.main.async {
-        guard let self = self, self.pack?.id == pack.id else { return }
+        guard let self = self else { return }
+        self.loadingBands.remove(band)
+        guard self.pack?.id == pack.id, let assets = assets else { return }
         self.loadedPoses[band] = assets
-        self.renderFrame()
+        self.evictUnusedPoses()
+        if !self.hasShownMetalFrame {
+          self.renderFrame()
+        }
+      }
+    }
+  }
+
+  private func evictUnusedPoses() {
+    let keep: Set<String> = ["idle", activeBand, targetBand]
+    if loadedPoses.count > 2 {
+      for key in Array(loadedPoses.keys) where !keep.contains(key) {
+        loadedPoses.removeValue(forKey: key)
       }
     }
   }
@@ -1267,8 +1294,21 @@ final class CharacterMetalNSView: NSView {
     displayLinkTimer?.invalidate()
     let timer = Timer(timeInterval: 1.0 / 30.0, repeats: true) { [weak self] _ in
       guard let self = self, self.animating else { return }
+      guard let win = self.window, win.isVisible, win.occlusionState.contains(.visible) else { return }
+      let now = CACurrentMediaTime()
+      let step = now - self.lastTimerFire
+      self.lastTimerFire = now
+      // Throttle smoothly to 10 FPS when idle (breathing only), 30 FPS when active.
+      if !self.isActive {
+        self.idleTickAccumulator += step
+        if self.idleTickAccumulator < (1.0 / 10.0) { return }
+        self.idleTickAccumulator = 0
+      } else {
+        self.idleTickAccumulator = 0
+      }
       self.renderFrame()
     }
+    timer.tolerance = 0.008
     RunLoop.main.add(timer, forMode: .common)
     displayLinkTimer = timer
   }
@@ -1315,6 +1355,7 @@ final class CharacterMetalNSView: NSView {
     )
     if motionState.swapNeeded, let next = motionState.pendingBand, loadedPoses[next] != nil {
       activeBand = next
+      evictUnusedPoses()
     }
     let eval = (loadedPoses[activeBand] ?? pose).evaluator
     let drawPose = loadedPoses[activeBand] ?? pose
@@ -1343,37 +1384,57 @@ final class CharacterMetalNSView: NSView {
     let anchorFeetX = eval.feetPoint.x
     let anchorFeetY = eval.feetPoint.y
     let ndcFeetY: Float = -0.94
-    var vertices: [SkinnedVertex] = []
-    vertices.reserveCapacity(18_000)
+    vertexScratch.removeAll(keepingCapacity: true)
+    if vertexScratch.capacity < 16_000 { vertexScratch.reserveCapacity(16_000) }
+
+    let invAtlasW = 1.0 / max(1, drawPose.atlasWidth)
+    let invAtlasH = 1.0 / max(1, drawPose.atlasHeight)
 
     for part in eval.parts {
       let op = eval.partOpacity(name: part.name, params: motionState.params)
       if op < 0.002 { continue }
       let vCount = part.vertices.count / 2
       guard vCount > 0, part.uv.count >= vCount * 2 else { continue }
-      var transformed = Array(repeating: SIMD2<Float>(0, 0), count: vCount)
+      transformedScratch.removeAll(keepingCapacity: true)
+      if transformedScratch.capacity < vCount { transformedScratch.reserveCapacity(vCount) }
       for vIdx in 0..<vCount {
         let p = eval.skinVertex(part, vertexIndex: vIdx, worlds: worlds)
-        let ndcX = (p.x - anchorFeetX) * fitScale
-        let ndcY = ndcFeetY + (anchorFeetY - p.y) * fitScale
-        transformed[vIdx] = SIMD2<Float>(ndcX, ndcY)
+        transformedScratch.append(SIMD2<Float>((p.x - anchorFeetX) * fitScale, ndcFeetY + (anchorFeetY - p.y) * fitScale))
       }
-      for tIdx in stride(from: 0, to: part.triangles.count - 2, by: 3) {
-        let i0 = part.triangles[tIdx]
-        let i1 = part.triangles[tIdx + 1]
-        let i2 = part.triangles[tIdx + 2]
-        guard i0 >= 0 && i0 < vCount, i1 >= 0 && i1 < vCount, i2 >= 0 && i2 < vCount else { continue }
-        for vi in [i0, i1, i2] {
-          let u = part.uv[vi * 2] / max(1, drawPose.atlasWidth)
-          let v = part.uv[vi * 2 + 1] / max(1, drawPose.atlasHeight)
-          vertices.append(SkinnedVertex(position: transformed[vi], uv: SIMD2<Float>(u, v), opacity: op))
+      let tris = part.triangles
+      let uvArr = part.uv
+      var tIdx = 0
+      let tLimit = tris.count - 2
+      while tIdx < tLimit {
+        let i0 = tris[tIdx]
+        let i1 = tris[tIdx + 1]
+        let i2 = tris[tIdx + 2]
+        if i0 >= 0 && i0 < vCount && i1 >= 0 && i1 < vCount && i2 >= 0 && i2 < vCount {
+          vertexScratch.append(SkinnedVertex(position: transformedScratch[i0], uv: SIMD2<Float>(uvArr[i0 * 2] * invAtlasW, uvArr[i0 * 2 + 1] * invAtlasH), opacity: op))
+          vertexScratch.append(SkinnedVertex(position: transformedScratch[i1], uv: SIMD2<Float>(uvArr[i1 * 2] * invAtlasW, uvArr[i1 * 2 + 1] * invAtlasH), opacity: op))
+          vertexScratch.append(SkinnedVertex(position: transformedScratch[i2], uv: SIMD2<Float>(uvArr[i2 * 2] * invAtlasW, uvArr[i2 * 2 + 1] * invAtlasH), opacity: op))
         }
+        tIdx += 3
       }
     }
 
-    guard !vertices.isEmpty,
+    guard !vertexScratch.isEmpty,
           let drawable = mLayer.nextDrawable(),
           let cmd = queue.makeCommandBuffer() else { return }
+
+    let byteLen = vertexScratch.count * MemoryLayout<SkinnedVertex>.stride
+    let slot = vertexBufferIndex & 1
+    vertexBufferIndex &+= 1
+    if vertexBuffers[slot] == nil || (vertexBuffers[slot]?.length ?? 0) < byteLen {
+      let allocLen = max(byteLen, byteLen + (byteLen / 4))
+      vertexBuffers[slot] = dev.makeBuffer(length: allocLen, options: .storageModeShared)
+    }
+    guard let vb = vertexBuffers[slot] else { return }
+    vertexScratch.withUnsafeBytes { raw in
+      if let base = raw.baseAddress {
+        memcpy(vb.contents(), base, byteLen)
+      }
+    }
 
     let rpd = MTLRenderPassDescriptor()
     rpd.colorAttachments[0].texture = drawable.texture
@@ -1385,11 +1446,8 @@ final class CharacterMetalNSView: NSView {
     enc.setRenderPipelineState(pso)
     enc.setFragmentTexture(drawPose.texture, index: 0)
     enc.setFragmentSamplerState(samp, index: 0)
-    let byteLen = vertices.count * MemoryLayout<SkinnedVertex>.stride
-    if let vb = dev.makeBuffer(bytes: vertices, length: byteLen, options: .storageModeShared) {
-      enc.setVertexBuffer(vb, offset: 0, index: 0)
-      enc.drawPrimitives(type: .triangle, vertexStart: 0, vertexCount: vertices.count)
-    }
+    enc.setVertexBuffer(vb, offset: 0, index: 0)
+    enc.drawPrimitives(type: .triangle, vertexStart: 0, vertexCount: vertexScratch.count)
     enc.endEncoding()
     cmd.present(drawable)
     cmd.commit()

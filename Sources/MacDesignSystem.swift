@@ -74,32 +74,37 @@ struct MacFrostedStage: View {
       MacVibrantBackground(material: .fullScreenUI, blendingMode: blendingMode)
       if !reduceTransparency {
         let p = orbPalette
-        // Dual-radius GPU-cached Gaussian prism glow
+        // Native zero-buffer radial prism glow (mathematically soft like Gaussian blur, 0 offscreen IOSurface!).
         GeometryReader { geo in
           let w = geo.size.width
           let h = geo.size.height
           ZStack {
-            Circle()
-              .fill(p.primary.opacity(p.alpha))
-              .frame(width: max(220, w * 0.85), height: max(220, w * 0.85))
-              .offset(x: -w * 0.24, y: -h * 0.34)
-            Circle()
-              .fill(p.secondary.opacity(p.alpha * 0.88))
-              .frame(width: max(190, w * 0.72), height: max(190, w * 0.72))
-              .offset(x: w * 0.32, y: h * 0.08)
-            Circle()
-              .fill(p.tertiary.opacity(p.alpha * 0.72))
-              .frame(width: max(180, w * 0.68), height: max(180, w * 0.68))
-              .offset(x: -w * 0.22, y: h * 0.38)
-            Ellipse()
-              .fill(Color.white.opacity(colorScheme == .dark ? 0.07 : 0.28))
-              .frame(width: w * 0.85, height: max(60, h * 0.22))
-              .offset(y: -h * 0.42)
-              .blur(radius: 28 * clampedStrength)
+            RadialGradient(
+              colors: [p.primary.opacity(p.alpha * 0.92), p.primary.opacity(p.alpha * 0.35), .clear],
+              center: UnitPoint(x: 0.24, y: 0.16),
+              startRadius: 8,
+              endRadius: max(220, w * 0.62)
+            )
+            RadialGradient(
+              colors: [p.secondary.opacity(p.alpha * 0.80), p.secondary.opacity(p.alpha * 0.28), .clear],
+              center: UnitPoint(x: 0.82, y: 0.58),
+              startRadius: 8,
+              endRadius: max(200, w * 0.56)
+            )
+            RadialGradient(
+              colors: [p.tertiary.opacity(p.alpha * 0.68), p.tertiary.opacity(p.alpha * 0.22), .clear],
+              center: UnitPoint(x: 0.28, y: 0.88),
+              startRadius: 8,
+              endRadius: max(190, w * 0.52)
+            )
+            RadialGradient(
+              colors: [Color.white.opacity(colorScheme == .dark ? 0.08 : 0.30), .clear],
+              center: UnitPoint(x: 0.5, y: 0.06),
+              startRadius: 4,
+              endRadius: max(120, w * 0.48)
+            )
           }
           .frame(width: w, height: h)
-          .blur(radius: p.blur)
-          .drawingGroup(opaque: false)
         }
         .clipped()
 
@@ -150,7 +155,9 @@ struct MacLiquidGlassModifier: ViewModifier {
       content
         .background(
           ZStack {
-            shape.fill(.ultraThinMaterial)
+            // Single-pass translucent glass over the window's behind-window NSVisualEffectView
+            // (eliminates nested CABackdropLayer allocations per card while preserving frosted depth).
+            shape.fill(colorScheme == .dark ? Color.white.opacity(0.065) : Color.white.opacity(0.58))
             if let tint {
               shape.fill(tint.opacity(colorScheme == .dark ? 0.18 : 0.12))
               shape.fill(
@@ -165,12 +172,10 @@ struct MacLiquidGlassModifier: ViewModifier {
             internalGlassSheen(shape: shape)
           }
           .clipShape(shape)
-          .drawingGroup(opaque: false)
           .allowsHitTesting(false)
         )
         .overlay(
           specularRim(shape: shape)
-            .drawingGroup(opaque: false)
             .allowsHitTesting(false)
         )
         .shadow(
@@ -358,10 +363,8 @@ struct MacGlassActionButton: View {
           } else {
             switch role {
             case .secondary:
-              shape.fill(.ultraThinMaterial)
-              shape.fill(Color.primary.opacity(isHovered ? 0.08 : 0.03))
+              shape.fill(colorScheme == .dark ? Color.white.opacity(isHovered ? 0.14 : 0.08) : Color.white.opacity(isHovered ? 0.80 : 0.62))
             case .prominent(let color):
-              shape.fill(.ultraThinMaterial)
               shape.fill(
                 LinearGradient(
                   colors: [color.opacity(isHovered ? 0.96 : 0.86), color.opacity(isHovered ? 0.82 : 0.72)],
@@ -370,7 +373,6 @@ struct MacGlassActionButton: View {
                 )
               )
             case .destructive:
-              shape.fill(.ultraThinMaterial)
               shape.fill(Color.red.opacity(isHovered ? 0.22 : 0.13))
             }
             shape.fill(
@@ -479,8 +481,7 @@ struct MacGlassSegmentedControl<Option: Identifiable & Hashable>: View {
         if reduceTransparency {
           trough.fill(Color(nsColor: .controlBackgroundColor).opacity(0.8))
         } else {
-          trough.fill(.ultraThinMaterial)
-          trough.fill(Color.black.opacity(colorScheme == .dark ? 0.22 : 0.05))
+          trough.fill(colorScheme == .dark ? Color.black.opacity(0.28) : Color.black.opacity(0.06))
         }
       }
       .clipShape(trough)
@@ -566,7 +567,7 @@ struct MacGlassSegmentedControl<Option: Identifiable & Hashable>: View {
         if reduceTransparency {
           pill.fill(Color(nsColor: .controlBackgroundColor))
         } else {
-          pill.fill(.thinMaterial)
+          pill.fill(colorScheme == .dark ? Color.white.opacity(0.14) : Color.white.opacity(0.84))
         }
         pill.fill(accent.opacity(colorScheme == .dark ? 0.24 : 0.14))
         pill.fill(

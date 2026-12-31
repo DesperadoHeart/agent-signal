@@ -215,7 +215,7 @@ struct SettingsWindowView: View {
     .background(
       ZStack {
         if !reduceTransparency {
-          Rectangle().fill(.ultraThinMaterial)
+          Rectangle().fill(colorScheme == .dark ? Color.white.opacity(0.04) : Color.white.opacity(0.32))
         }
         Rectangle().fill(Color.black.opacity(colorScheme == .dark ? 0.14 : 0.02))
       }
@@ -234,7 +234,7 @@ struct SettingsWindowView: View {
         if reduceTransparency {
           pill.fill(Color(nsColor: .controlBackgroundColor))
         } else {
-          pill.fill(.thinMaterial)
+          pill.fill(colorScheme == .dark ? Color.white.opacity(0.12) : Color.white.opacity(0.76))
         }
         pill.fill(tab.tint.opacity(colorScheme == .dark ? 0.18 : 0.10))
         pill.fill(

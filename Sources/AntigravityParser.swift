@@ -752,7 +752,30 @@ final class AntigravityConversationCursor {
       }
     }
 
-    cachedResponses = rebuilt
+    // Keep in-memory response history bounded (last 80 responses) to prevent unbounded growth.
+    if rebuilt.count > 80 {
+      cachedResponses = Array(rebuilt.suffix(80))
+    } else {
+      cachedResponses = rebuilt
+    }
+    if toolActions.count > 120 {
+      let keep = Set(toolActions.keys.sorted().suffix(120))
+      toolActions = toolActions.filter { keep.contains($0.key) }
+    }
+    if plannerSteps.count > 240 {
+      let keep = Set(plannerSteps.keys.sorted().suffix(240))
+      plannerSteps = plannerSteps.filter { keep.contains($0.key) }
+    }
+    if genByStepIdx.count > 240 {
+      let keep = Set(genByStepIdx.keys.sorted().suffix(240))
+      genByStepIdx = genByStepIdx.filter { keep.contains($0.key) }
+    }
+    if emittedResponseKeys.count > 400 {
+      let keep = emittedResponseKeys.sorted { $0.value.end > $1.value.end }.prefix(400)
+      var trimmed: [String: (model: String?, end: Date, output: Int)] = [:]
+      for (k, v) in keep { trimmed[k] = v }
+      emittedResponseKeys = trimmed
+    }
     return newlyEmitted
   }
 

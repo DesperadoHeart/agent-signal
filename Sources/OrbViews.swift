@@ -310,14 +310,14 @@ struct OrbHostView: View {
             Circle()
               .stroke(accent.opacity(0.68), lineWidth: 2.2)
               .padding(-6)
-              .allowsHitTesting(false)
+          .allowsHitTesting(false)
           }
           if hub.recordFlash && settings.effectsPeaksEnabled {
             Circle()
               .stroke(Color(red: 1.0, green: 0.82, blue: 0.30).opacity(0.90), lineWidth: 2.8)
               .padding(-4)
               .shadow(color: Color(red: 1.0, green: 0.78, blue: 0.25).opacity(0.75), radius: 10)
-              .allowsHitTesting(false)
+          .allowsHitTesting(false)
           }
           Circle()
             .trim(from: 0.56, to: 0.88)
@@ -462,7 +462,7 @@ struct OrbHostView: View {
               .background { orbPillFill(tint: vendorColor, cornerRadius: 9) }
               .overlay { orbPillStroke(tint: vendorColor, cornerRadius: 9) }
               .offset(y: 4)
-              .allowsHitTesting(false)
+          .allowsHitTesting(false)
           }
         } else {
           // Empty state prompt before first pack download
@@ -710,7 +710,7 @@ struct LedGaugeOrbView: View {
         ? [Color(white: 0.14).opacity(0.92), Color(red: 0.03, green: 0.04, blue: 0.06).opacity(0.94)]
         : [Color.white.opacity(0.95), Color(red: 0.89, green: 0.925, blue: 0.965).opacity(0.96)]
       let freshAccent = HeroSpeedometerBezelView.freshColor(forFrac: heat, dark: dark, overdrive: overdrive)
-      TimelineView(.animation(minimumInterval: isActive ? 1.0 / 24.0 : 1.0 / 12.0, paused: !shouldAnimate)) { timeline in
+      TimelineView(.animation(minimumInterval: isActive ? 1.0 / 24.0 : 1.0 / 6.0, paused: !shouldAnimate)) { timeline in
         let t = staticPhase ?? timeline.date.timeIntervalSinceReferenceDate
         ZStack {
           Circle()
@@ -729,12 +729,12 @@ struct LedGaugeOrbView: View {
             )
             .frame(width: s * 0.66, height: s * 0.66)
             .opacity(dark ? (isActive ? 0.50 : 0.36) : (isActive ? 0.90 : 0.78))
-            .allowsHitTesting(false)
+          .allowsHitTesting(false)
           }
           Circle()
             .stroke(dark ? Color.white.opacity(0.14) : Color.black.opacity(0.10), lineWidth: 1)
             .frame(width: s * 0.67, height: s * 0.67)
-            .allowsHitTesting(false)
+          .allowsHitTesting(false)
           Canvas { ctx, size in
             let dim = min(size.width, size.height)
             let center = CGPoint(x: size.width / 2, y: size.height / 2)
@@ -762,7 +762,6 @@ struct LedGaugeOrbView: View {
               ctx.stroke(seg, with: .color(col), style: StrokeStyle(lineWidth: segWidth, lineCap: .round))
             }
           }
-          .drawingGroup(opaque: false)
           .allowsHitTesting(false)
           let labelScale = max(0.58, min(1.85, s / 168.0))
           VStack(spacing: 2 * labelScale) {
@@ -814,7 +813,7 @@ struct NeedleTachOrbView: View {
       let dialColors: [Color] = dark
         ? [Color(red: 0.09, green: 0.105, blue: 0.15).opacity(0.95), Color(red: 0.03, green: 0.038, blue: 0.065).opacity(0.98)]
         : [Color.white.opacity(0.96), Color(red: 0.88, green: 0.915, blue: 0.96).opacity(0.97)]
-      TimelineView(.animation(minimumInterval: isActive ? 1.0 / 24.0 : 1.0 / 12.0, paused: !shouldAnimate)) { timeline in
+      TimelineView(.animation(minimumInterval: isActive ? 1.0 / 24.0 : 1.0 / 6.0, paused: !shouldAnimate)) { timeline in
         let t = staticPhase ?? timeline.date.timeIntervalSinceReferenceDate
         ZStack {
           Circle()
@@ -832,12 +831,12 @@ struct NeedleTachOrbView: View {
             )
             .frame(width: orbDim * 0.64, height: orbDim * 0.64)
             .opacity(dark ? (isActive ? 0.42 : 0.30) : (isActive ? 0.85 : 0.72))
-            .allowsHitTesting(false)
+          .allowsHitTesting(false)
           }
           Circle()
             .stroke(dark ? Color.white.opacity(0.14) : Color.black.opacity(0.10), lineWidth: 1)
             .frame(width: orbDim * 0.65, height: orbDim * 0.65)
-            .allowsHitTesting(false)
+          .allowsHitTesting(false)
           Canvas { ctx, size in
             let s = min(size.width, size.height)
             guard s > 20 else { return }
@@ -1040,7 +1039,6 @@ struct NeedleTachOrbView: View {
             let jSpec = jewelR * 0.45
             ctx.fill(Path(ellipseIn: CGRect(x: c.x - jSpec - jewelR * 0.22, y: c.y - jSpec - jewelR * 0.22, width: jSpec * 2, height: jSpec * 2)), with: .color(.white.opacity(0.85)))
           }
-          .drawingGroup(opaque: false)
           .allowsHitTesting(false)
           let labelScale = max(0.58, min(1.85, orbDim / 168.0))
           VStack(spacing: 1 * labelScale) {
@@ -1084,7 +1082,7 @@ struct LiquidEnergyOrbView: View {
       let orbDim = min(geo.size.width, geo.size.height)
       let dark = isDark
       let freshAccent = HeroSpeedometerBezelView.freshColor(forFrac: heat, dark: dark, overdrive: overdrive)
-      TimelineView(.animation(minimumInterval: isActive ? 1.0 / 24.0 : 1.0 / 12.0, paused: !shouldAnimate)) { timeline in
+      TimelineView(.animation(minimumInterval: isActive ? 1.0 / 24.0 : 1.0 / 6.0, paused: !shouldAnimate)) { timeline in
         let t = staticPhase ?? timeline.date.timeIntervalSinceReferenceDate
         ZStack {
           Circle().fill(dark ? Color.black.opacity(0.86) : Color(red: 0.94, green: 0.965, blue: 0.992).opacity(0.92))
@@ -1101,7 +1099,7 @@ struct LiquidEnergyOrbView: View {
             )
             .frame(width: orbDim * 0.76, height: orbDim * 0.76)
             .opacity(dark ? (isActive ? 0.34 : 0.24) : (isActive ? 0.72 : 0.58))
-            .allowsHitTesting(false)
+          .allowsHitTesting(false)
           }
           Canvas { ctx, size in
             let fillFrac = max(0.22, min(0.92, heat == 0 ? 0.22 : heat))
@@ -1147,7 +1145,6 @@ struct LiquidEnergyOrbView: View {
             }
           }
           .clipShape(Circle())
-          .drawingGroup(opaque: false)
           .allowsHitTesting(false)
           Circle().stroke(dark ? Color.white.opacity(0.25) : Color.black.opacity(0.10), lineWidth: 1.5).allowsHitTesting(false)
           let labelScale = max(0.58, min(1.85, orbDim / 168.0))
@@ -1184,7 +1181,7 @@ struct ReactorOrbView: View {
       let orbDim = min(geo.size.width, geo.size.height)
       let dark = isDark
       let freshAccent = HeroSpeedometerBezelView.freshColor(forFrac: heat, dark: dark, overdrive: overdrive)
-      TimelineView(.animation(minimumInterval: isActive ? 1.0 / 24.0 : 1.0 / 12.0, paused: !shouldAnimate)) { timeline in
+      TimelineView(.animation(minimumInterval: isActive ? 1.0 / 24.0 : 1.0 / 6.0, paused: !shouldAnimate)) { timeline in
         let t = staticPhase ?? timeline.date.timeIntervalSinceReferenceDate
         ZStack {
           Circle().fill(dark ? Color(red: 0.02, green: 0.04, blue: 0.07).opacity(0.94) : Color(red: 0.935, green: 0.96, blue: 0.988).opacity(0.94))
@@ -1201,7 +1198,7 @@ struct ReactorOrbView: View {
             )
             .frame(width: orbDim * 0.52, height: orbDim * 0.52)
             .opacity(dark ? (isActive ? 0.50 : 0.36) : (isActive ? 0.88 : 0.74))
-            .allowsHitTesting(false)
+          .allowsHitTesting(false)
           }
           Canvas { ctx, size in
             let c = CGPoint(x: size.width / 2, y: size.height / 2)
@@ -1238,7 +1235,6 @@ struct ReactorOrbView: View {
               }
             }
           }
-          .drawingGroup(opaque: false)
           .allowsHitTesting(false)
           let labelScale = max(0.58, min(1.85, orbDim / 168.0))
           VStack(spacing: 1 * labelScale) {
@@ -1274,7 +1270,7 @@ struct MinimalRingOrbView: View {
       let orbDim = min(geo.size.width, geo.size.height)
       let dark = isDark
       let freshAccent = HeroSpeedometerBezelView.freshColor(forFrac: heat, dark: dark, overdrive: overdrive)
-      TimelineView(.animation(minimumInterval: isActive ? 1.0 / 24.0 : 1.0 / 12.0, paused: !shouldAnimate)) { _ in
+      TimelineView(.animation(minimumInterval: isActive ? 1.0 / 24.0 : 1.0 / 6.0, paused: !shouldAnimate)) { _ in
         ZStack {
           Circle().fill(dark ? Color.black.opacity(0.68) : Color(white: 0.97).opacity(0.90))
           if intensity > 0 {
@@ -1290,12 +1286,12 @@ struct MinimalRingOrbView: View {
             )
             .frame(width: orbDim * 0.72, height: orbDim * 0.72)
             .opacity(dark ? (isActive ? 0.44 : 0.32) : (isActive ? 0.88 : 0.74))
-            .allowsHitTesting(false)
+          .allowsHitTesting(false)
           }
           Circle()
             .stroke(dark ? Color.white.opacity(0.12) : Color.black.opacity(0.09), lineWidth: 1)
             .frame(width: orbDim * 0.73, height: orbDim * 0.73)
-            .allowsHitTesting(false)
+          .allowsHitTesting(false)
           Canvas { ctx, size in
             let c = CGPoint(x: size.width / 2, y: size.height / 2)
             let r = min(size.width, size.height) / 2 - 6
@@ -1306,7 +1302,6 @@ struct MinimalRingOrbView: View {
             prog.addArc(center: c, radius: r, startAngle: .degrees(-90), endAngle: .degrees(-90 + progress * 360), clockwise: false)
             ctx.stroke(prog, with: .color(freshAccent), style: StrokeStyle(lineWidth: 3.8, lineCap: .round))
           }
-          .drawingGroup(opaque: false)
           .allowsHitTesting(false)
           let labelScale = max(0.58, min(1.85, orbDim / 168.0))
           VStack(spacing: 2 * labelScale) {

@@ -258,7 +258,6 @@ private struct SignalCanvasView: View {
         ),
         lineWidth: highContrast ? 1.3 : 1.0
       )
-      .drawingGroup(opaque: false)
       .allowsHitTesting(false)
   }
 
@@ -713,21 +712,18 @@ struct SignalLamp: View {
     ZStack {
       // Static machined bezel and recessed well (GPU-cached, never rebuilt during animation ticks)
       staticBezel
-        .drawingGroup(opaque: false)
         .allowsHitTesting(false)
 
-      // Single TimelineView (12 fps when animating, paused otherwise) wrapped in GPU .drawingGroup()
-      TimelineView(.animation(minimumInterval: 1.0 / 12, paused: !animating)) { timeline in
+      // Single TimelineView (8 fps when animating, paused otherwise)
+      TimelineView(.animation(minimumInterval: 1.0 / 8, paused: !animating)) { timeline in
         let phase = animating ? accumulatedPhase + timeline.date.timeIntervalSince(phaseOrigin) / period : 0
         let pulse = animating ? (1 - cos(phase * 2 * .pi)) / 2 : 1
         animatedLensAndGlow(phase: phase, pulse: pulse)
       }
-      .drawingGroup(opaque: false)
       .allowsHitTesting(false)
 
       // Static optical lens glass overlay (fresnel dots, dome highlight, specular rim) — GPU-cached
       staticGlassOverlay
-        .drawingGroup(opaque: false)
         .allowsHitTesting(false)
 
       // Static speed readout overlay

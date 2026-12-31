@@ -224,7 +224,7 @@ struct ThemeStageAnimationView: View {
 
   var body: some View {
     let currentSpec = spec
-    let interval = currentSpec.clampedLevel == 0 ? (1.0 / 20.0) : (1.0 / 30.0)
+    let interval = currentSpec.clampedLevel == 0 ? (1.0 / 6.0) : (1.0 / 24.0)
     TimelineView(.animation(minimumInterval: interval, paused: !shouldAnimate)) { timeline in
       let rawT = staticPhase ?? (shouldAnimate ? timeline.date.timeIntervalSinceReferenceDate : 1.25)
       Canvas { ctx, size in
@@ -241,7 +241,6 @@ struct ThemeStageAnimationView: View {
       }
     }
     .clipShape(Circle())
-    .drawingGroup(opaque: false)
     .allowsHitTesting(false)
   }
 }
@@ -1645,7 +1644,7 @@ struct HeroSpeedometerBezelView: View {
     let clampedOver = max(0, min(1, overdrive))
     let dark = (colorScheme == .dark)
     let highContrast = (contrast == .increased)
-    TimelineView(.animation(minimumInterval: isActive ? 1.0 / 24.0 : 1.0 / 12.0, paused: !shouldAnimate)) { timeline in
+    TimelineView(.animation(minimumInterval: isActive ? 1.0 / 24.0 : 1.0 / 6.0, paused: !shouldAnimate)) { timeline in
       let t = staticPhase ?? (shouldAnimate ? timeline.date.timeIntervalSinceReferenceDate : 0)
       Canvas { ctx, size in
         let renderer = SpeedometerBezelRenderer(
@@ -1661,7 +1660,6 @@ struct HeroSpeedometerBezelView: View {
         renderer.draw(in: &ctx, size: size)
       }
     }
-    .drawingGroup(opaque: false)
     .allowsHitTesting(false)
   }
 }

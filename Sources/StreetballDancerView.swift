@@ -24,7 +24,7 @@ struct StreetballDancerView: View {
       let freshAccent = HeroSpeedometerBezelView.freshColor(forFrac: heat, dark: dark, overdrive: overdrive)
       let labelScale = max(0.56, min(1.85, s / 168.0))
 
-      TimelineView(.animation(minimumInterval: isActive ? 1.0 / 60.0 : 1.0 / 24.0, paused: !shouldAnimate)) { timeline in
+      TimelineView(.animation(minimumInterval: isActive ? 1.0 / 30.0 : 1.0 / 10.0, paused: !shouldAnimate)) { timeline in
         let phase = currentPhase(at: timeline.date.timeIntervalSinceReferenceDate)
         ZStack {
           Circle()

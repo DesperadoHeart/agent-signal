@@ -8,11 +8,11 @@
 
 ## 下载安装
 
-前往 [Releases 页面](https://github.com/DesperadoHeart/agent-signal/releases/latest) 下载最新的 `Agent-Signal-2.2.0-macOS.zip`，解压后将 `Agent Signal.app` 拖入「应用程序」目录。
+前往 [Releases 页面](https://github.com/DesperadoHeart/agent-signal/releases/latest) 下载最新的 `Agent-Signal-2.2.1-macOS.zip`，解压后将 `Agent Signal.app` 拖入「应用程序」目录。
 
 本应用为本地 ad hoc 签名、未经 Apple 公证；首次打开若提示无法验证开发者，请在 **系统设置 → 隐私与安全性 → 仍要打开** 中放行。详细说明见 [INSTALL.zh-CN.md](INSTALL.zh-CN.md)。
 
-## 核心特性（v2.2.0）
+## 核心特性（v2.2.1）
 
 - **25 类只读 AI Agent 数据源**
   - 覆盖 Codex、Claude Code / Desktop、DSH、OpenCode、Gemini CLI、omp、Antigravity、WorkBuddy / WorkBuddy AI、ZCode、Kimi Code、Grok Build、Pi、OpenClaw、Hermes Agent、Factory Droid、Devin CLI、Qoder IDE / CLI、CodeBuddy Code、OpenBitFun、Command Code、千问 Go!、MiniMax Code。
@@ -53,7 +53,7 @@ open "dist/Agent Signal.app"
 
 构建产物：
 - `dist/Agent Signal.app`（Universal `arm64` + `x86_64`，ad hoc 签名校验通过）
-- `dist/Agent-Signal-2.2.0-macOS.zip`
+- `dist/Agent-Signal-2.2.1-macOS.zip`
 
 ## 常用检查命令
 

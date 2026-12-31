@@ -1,4 +1,4 @@
-# Agent Signal 2.2.0 — 安装与使用指南
+# Agent Signal 2.2.1 — 安装与使用指南
 
 原生 macOS 多 AI Agent 实时测速仪表盘、桌面悬浮仪表与多会话信号灯。
 支持 **macOS 13.0+**，Universal 二进制（同时兼容 Apple Silicon 与 Intel）。独立本地辅助工具，非 OpenAI 或任何模型厂商官方产品。
@@ -7,7 +7,7 @@
 
 ## 一、安装
 
-1. 从 [GitHub Releases](https://github.com/DesperadoHeart/agent-signal/releases/latest) 下载 `Agent-Signal-2.2.0-macOS.zip`。
+1. 从 [GitHub Releases](https://github.com/DesperadoHeart/agent-signal/releases/latest) 下载 `Agent-Signal-2.2.1-macOS.zip`。
 2. 解压后，将 `Agent Signal.app` 拖入「应用程序」目录即可使用（无需 Xcode 或第三方运行环境）。
 3. 首次打开若系统提示“无法验证开发者”：
    - 尝试打开一次后关闭弹窗；

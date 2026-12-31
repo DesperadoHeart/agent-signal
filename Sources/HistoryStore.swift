@@ -118,6 +118,9 @@ final class HistoryStore: @unchecked Sendable {
     }
     sqlite3_busy_timeout(db, 500)
     exec("PRAGMA journal_mode=WAL;")
+    exec("PRAGMA cache_size=-2000;")
+    exec("PRAGMA temp_store=MEMORY;")
+    exec("PRAGMA mmap_size=0;")
     exec("""
     CREATE TABLE IF NOT EXISTS daily_usage (
       day TEXT NOT NULL,

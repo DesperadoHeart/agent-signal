@@ -83,7 +83,6 @@ struct DashboardView: View {
           ),
           lineWidth: contrast == .increased ? 1.3 : 1.0
         )
-        .drawingGroup(opaque: false)
         .allowsHitTesting(false)
     )
     .preferredColorScheme(hub.settings.appearance.colorScheme)

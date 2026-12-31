@@ -170,6 +170,7 @@ import Combine
   private var lastTickDate = Date()
   private var lastPublishedIdle = false
   private var lastIdlePublishAt = Date.distantPast
+  private var lastIdleScanAt = Date.distantPast
 
   @Published private(set) var outputTPS: Double = 0
   @Published private(set) var totalTPS: Double = 0
@@ -313,6 +314,12 @@ import Combine
 
   func triggerScan() {
     guard !scanBusy, !isPausedForSleep else { return }
+    let now = Date()
+    // When completely idle with no visible dashboard/orbs, relax background scans to every 4s.
+    if lastPublishedIdle && !isDashboardVisible && !areOrbsVisible {
+      if now.timeIntervalSince(lastIdleScanAt) < 4.0 { return }
+      lastIdleScanAt = now
+    }
     scanBusy = true
     let enabled = settings.enabledSourceSet
     let folders = settings.customSourceFolders
@@ -320,32 +327,34 @@ import Combine
     let history = self.historyStore
     let pricing = self.pricing
     let quota = self.quotaMonitor
-    let now = Date()
     let day = HistoryStore.dayKey(for: now)
     let needDayReload = (day != cachedDayKey)
 
     scanQueue.async { [weak self] in
-      let batch = scanner.scan(enabledSources: enabled, customFolders: folders, now: now)
-      var updatedToday: [AgentSource: DailySourceStats]?
-      var updatedPeak: Double?
-      var updatedBaselines: [String: Double]?
-      if !batch.newResponses.isEmpty {
-        history.ingest(responses: batch.newResponses, pricing: pricing)
-        quota.record(responses: batch.newResponses, pricing: pricing, now: now)
-      }
-      if !batch.newResponses.isEmpty || needDayReload {
-        updatedToday = history.todayBySource(day: day)
-        updatedPeak = history.todayPeakTPS(day: day)
-        var baselines: [String: Double] = [:]
-        for (_, st) in batch.agents {
-          if let m = st.model, !m.isEmpty {
-            let key = "\(st.source.rawValue):\(m)"
-            if baselines[key] == nil, let b = history.baseline14dPerfScore(source: st.source, model: m, today: day) {
-              baselines[key] = b
+      let (batch, updatedToday, updatedPeak, updatedBaselines): (MultiSourceScanBatch, [AgentSource: DailySourceStats]?, Double?, [String: Double]?) = autoreleasepool {
+        let batch = scanner.scan(enabledSources: enabled, customFolders: folders, now: now)
+        var uToday: [AgentSource: DailySourceStats]?
+        var uPeak: Double?
+        var uBaselines: [String: Double]?
+        if !batch.newResponses.isEmpty {
+          history.ingest(responses: batch.newResponses, pricing: pricing)
+          quota.record(responses: batch.newResponses, pricing: pricing, now: now)
+        }
+        if !batch.newResponses.isEmpty || needDayReload {
+          uToday = history.todayBySource(day: day)
+          uPeak = history.todayPeakTPS(day: day)
+          var baselines: [String: Double] = [:]
+          for (_, st) in batch.agents {
+            if let m = st.model, !m.isEmpty {
+              let key = "\(st.source.rawValue):\(m)"
+              if baselines[key] == nil, let b = history.baseline14dPerfScore(source: st.source, model: m, today: day) {
+                baselines[key] = b
+              }
             }
           }
+          uBaselines = baselines
         }
-        updatedBaselines = baselines
+        return (batch, uToday, uPeak, uBaselines)
       }
       DispatchQueue.main.async {
         guard let self else { return }
